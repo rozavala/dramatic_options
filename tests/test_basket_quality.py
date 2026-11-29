@@ -263,3 +263,5 @@ def test_one_uncached_sentinel_leaves_the_rest_of_the_report_standing(convexity_
     rep = bq.basket_quality_report(conn, _config(), AS_OF, _market({s: _flat() for s in ("AAA", "CCC", "SPY")}))
     assert "alpha" in rep["baskets"] and "beta" in rep["baskets"]
     assert rep["baskets"]["alpha"]["current_snapshot"]["data_dead"] == 1     # BBB: no bars, counted, not raised
+    assert all(v["resolved"] == 0 for v in rep["control_baseline"].values())   # the uncached control: unresolved,
+    # never fabricated (#552)
