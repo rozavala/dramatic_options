@@ -56,5 +56,6 @@ records/falsifier_ledger.csv
 # alpha_options layout), so every checkout and the scheduled-review runner gets the same procedures.
 .claude/*
 !.claude/skills/
+!.claude/settings.json
 .claude/skills/*/last-run.md
 .claude/skills/*/reports/
