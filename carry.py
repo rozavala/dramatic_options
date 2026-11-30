@@ -131,13 +131,24 @@ def live_attempt(conn, pos) -> bool:
     return row is not None and row["status"] == "carried"
 
 
-def cancel_and_settle(broker, order_id: str, *, pos=None, now: datetime | None = None) -> dict | None:
+def other_venue(conn, pos, broker) -> bool:
+    """The row was placed on the other venue (a PAPER/LIVE flip since): its ``runs.mode`` against the broker's
+    endpoint, as the KILL path reads it. Unknown (no run, no endpoint) is False."""
+    paper = getattr(broker, "_paper", None)
+    if conn is None or paper is None or pos is None or pos["run_id"] is None:
+        return False
+    run = conn.execute("SELECT mode FROM runs WHERE id = ?", (pos["run_id"],)).fetchone()
+    return run is not None and (str(run["mode"]).upper() == "LIVE") == bool(paper)
+
+
+def cancel_and_settle(broker, order_id: str, *, pos=None, now: datetime | None = None, conn=None) -> dict | None:
     """Cancel, then READ the order: ``{"state": "filled", …}`` if it filled (fully, or partly before the cancel),
     ``{"state": "canceled"}`` once it is gone with nothing filled, or None when the outcome isn't known yet
     (pending_cancel / unreadable). The caller must not drop a row or submit a new order on None.
 
     A ``not_found`` read (a submit of unknown outcome the venue has no order for, #554 review) counts as gone only
-    when ``pos``/``now`` show the submit is past ``NOT_FOUND_GRACE``; otherwise it is None (not known yet)."""
+    when ``pos``/``now`` show the submit is past ``NOT_FOUND_GRACE`` and ``conn`` shows the row was placed on this
+    venue; otherwise it is None (not known yet)."""
     if hasattr(broker, "cancel_order"):
         broker.cancel_order(order_id)
     info = broker.order_status(order_id) if hasattr(broker, "order_status") else None
@@ -148,7 +159,8 @@ def cancel_and_settle(broker, order_id: str, *, pos=None, now: datetime | None =
         return info
     if st in _TERMINAL:
         return settle_terminal(info)
-    if st == "not_found" and pos is not None and now is not None and not_found_is_final(pos, now):
+    if (st == "not_found" and pos is not None and now is not None and conn is not None
+            and not other_venue(conn, pos, broker) and not_found_is_final(pos, now)):
         return {"state": "canceled"}
     return None
 
@@ -227,7 +239,7 @@ def work_carried(conn, *, config: dict, clock, provider, broker, run_id, chain_c
         if now >= until or win.get("killed"):   # past its cancel time, or killed under KILL (#391): wind it down
             filled = False
             for a in working:
-                info = (cancel_and_settle(broker, a["order_id"], pos=a, now=now) if a["order_id"]
+                info = (cancel_and_settle(broker, a["order_id"], pos=a, now=now, conn=conn) if a["order_id"]
                         else {"state": "canceled"})
                 if info is None:
                     filled = None   # outcome unknown: keep everything, retry on the next tick
@@ -253,7 +265,7 @@ def work_carried(conn, *, config: dict, clock, provider, broker, run_id, chain_c
             cur = working[-1]
             if int((rationale(cur).get("carry") or {}).get("step", 0)) >= k:
                 continue                                    # this step's order is working
-            info = (cancel_and_settle(broker, cur["order_id"], pos=cur, now=now) if cur["order_id"]
+            info = (cancel_and_settle(broker, cur["order_id"], pos=cur, now=now, conn=conn) if cur["order_id"]
                     else {"state": "canceled"})
             if info is None:
                 continue                                    # can't confirm it's gone: never risk a second order
@@ -297,7 +309,7 @@ def _wind_down(conn, broker, clock) -> None:
         for a in _attempts(conn, intent):
             if a["status"] != "pending":
                 continue
-            info = (cancel_and_settle(broker, a["order_id"], pos=a, now=clock.now()) if a["order_id"]
+            info = (cancel_and_settle(broker, a["order_id"], pos=a, now=clock.now(), conn=conn) if a["order_id"]
                     else {"state": "canceled"})
             if info is None:
                 unsure = True

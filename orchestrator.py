@@ -838,7 +838,7 @@ def _cancel_resting_entries_on_kill(cli_live: bool, demo: bool) -> int:
                         wrong_venue.append(pos)
                         unsure.add(carry.attempt_of(pos))
                         continue
-                    info = (carry.cancel_and_settle(broker, pos["order_id"], pos=pos, now=datetime.now(UTC))
+                    info = (carry.cancel_and_settle(broker, pos["order_id"], pos=pos, now=datetime.now(UTC), conn=conn)
                             if pos["order_id"] else None)
                     if info is None:
                         unsure.add(carry.attempt_of(pos))

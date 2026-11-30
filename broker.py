@@ -67,7 +67,7 @@ def shared_account_reject(contract_symbol: str, *, is_buy: bool) -> str | None:
     return None
 
 
-def make_client_order_id(action: str, contract_symbol: str, trade_date: str) -> str:
+def make_client_order_id(action: str, contract_symbol: str, trade_date: str, *, attempt: int = 0) -> str:
     """Deterministic, idempotent order id keyed on the STABLE trade identity (T2.5).
 
     ``action`` is "open" | "close"; ``trade_date`` is the ET date string. Keyed on
@@ -76,8 +76,13 @@ def make_client_order_id(action: str, contract_symbol: str, trade_date: str) -> 
     the expected id to detect a DB-less orphan. Per-(contract, date) is safe given the per-name
     dedup + caps. Sanitized to Alpaca's id charset. The ``do-`` project prefix (issue #279) makes every
     order identifiable in the shared live account.
+
+    ``attempt`` (#554 round 3): a close passes the row's close-attempt number (``state.close_attempts``), so each
+    close attempt has its own id (``-a{n}`` for n ≥ 1) and an id names exactly one order. The same attempt re-fired
+    by a timer still reuses its id (idempotent), but a retry after a resolved attempt can never be refused — and then
+    looked up — as a duplicate of the previous, already-settled close.
     """
-    raw = f"{CLIENT_ORDER_ID_PREFIX}{action}-{contract_symbol}-{trade_date}"
+    raw = f"{CLIENT_ORDER_ID_PREFIX}{action}-{contract_symbol}-{trade_date}" + (f"-a{int(attempt)}" if attempt else "")
     return re.sub(r"[^A-Za-z0-9._-]", "", raw)[:128]
 
 
@@ -451,10 +456,14 @@ class _AlpacaBrokerBase:
           ``FAILED`` and paged priority 1 (that send was refused or never arrived; journalling it under the id would
           let a later lookup adopt the other order);
         - found ``filled`` → a filled Fill; found live (resting, partly filled) → a pending Fill with the venue id.
-          Both carry ``found_order_id`` — the caller runs ``guard_found_order`` (refuses an id the journal holds);
-        - not found (404), or the lookup fails, or the found order is in an unrecognised state → OUTCOME UNKNOWN: a pending Fill keyed by the client_order_id, paged priority 1. A 404 the instant a read
-          times out is no proof: a slow venue may still place it. The next tick's lookup decides (found → adopted;
-          still absent ≥ ``carry.NOT_FOUND_GRACE`` after the submit → ended, nothing filled).
+          Both carry ``found_order_id`` — the caller runs ``guard_found_order`` (refuses an id the journal holds).
+          A vertical found without its legs (a by-client-id read doesn't nest them) is re-read nested by venue id;
+          legs still unreadable → OUTCOME UNKNOWN under the venue id (not a mismatch);
+        - not found (404), or the lookup fails, or the found order is in an unrecognised state → OUTCOME UNKNOWN: a
+          pending Fill keyed by the client_order_id. Not paged here — the caller dates it at the send and pages it
+          once per position per ET day. A 404 the instant a read times out is no proof: a slow venue may still
+          place it. A later tick's lookup decides (found → re-keyed to the venue id and reconciled; still absent
+          ≥ ``carry.NOT_FOUND_GRACE`` after the send, on this venue → ended, nothing filled).
         A duplicate refusal whose order then can't be found is reported as the refusal it was (``FAILED``).
         """
         if not client_order_id:
@@ -473,9 +482,22 @@ class _AlpacaBrokerBase:
             why = ("the venue does not show it yet (404)" if _not_found(e)
                    else f"the lookup of client_order_id {client_order_id} failed too ({e})")
             return self._unknown(label, what, qty, limit, client_order_id, f"{cause}; {why}")
+        oid = str(getattr(o, "id", "") or "")
+        if mleg and oid and not getattr(o, "legs", None):
+            # a by-client-id read does not nest the legs (alpaca-py: `legs` is null unless queried nested): re-read by
+            # the venue id, nested; without legs it can't be compared, which is not a mismatch — unknown, under its id
+            try:
+                from alpaca.trading.requests import GetOrderByIdRequest
+
+                o = self._trading.get_order_by_id(oid, filter=GetOrderByIdRequest(nested=True))
+            except Exception as e:  # noqa: BLE001 — unread legs leave it unknown
+                log.warning("nested re-read of %s failed: %s", oid, e)
+            if not getattr(o, "legs", None):
+                return self._unknown(label, what, qty, limit, oid,
+                                     f"{cause}; venue order {oid} found by client_order_id {client_order_id}, but its "
+                                     "legs can't be read to compare", found_order_id=oid)
         status = getattr(o, "status", "")
         st = str(getattr(status, "value", status)).lower()
-        oid = str(getattr(o, "id", "") or "")
         found = f"found by client_order_id {client_order_id} after: {cause}"
         try:
             filled_q = float(getattr(o, "filled_qty", None) or 0)
@@ -507,13 +529,14 @@ class _AlpacaBrokerBase:
         return self._unknown(label, what, qty, limit, client_order_id,
                              f"{cause}; the venue order {oid} found by that id is in an unrecognised state {st!r}")
 
-    def _unknown(self, label: str, what: str, qty: int, limit: float, client_order_id: str, why: str) -> Fill:
+    def _unknown(self, label: str, what: str, qty: int, limit: float, ref: str, why: str,
+                 found_order_id: str | None = None) -> Fill:
+        """OUTCOME UNKNOWN: a pending Fill keyed by ``ref`` (the client_order_id, or the venue id when the order was
+        found but can't be compared). Not paged here: the caller pages it once per position per ET day."""
         note = (f"alpaca {label} OUTCOME UNKNOWN for {what} {qty}x LIMIT {limit:.2f}: {why}. Journalled pending "
-                f"under client_order_id {client_order_id}; resolved by it on a later tick, never placed again while "
-                "unknown")
+                f"under {ref}; resolved by it on a later tick, never placed again while unknown")
         log.error(note)
-        self._page_unknown(note)
-        return Fill(True, limit, qty, note, order_id=client_order_id, pending=True, unknown=True)
+        return Fill(True, limit, qty, note, order_id=ref, pending=True, unknown=True, found_order_id=found_order_id)
 
     @staticmethod
     def _mismatch(o, *, expect: set[tuple[str, str]], qty: int, mleg: bool) -> str | None:  # noqa: ANN001
@@ -557,6 +580,7 @@ class _AlpacaBrokerBase:
         # Without this, reconcile_pending / _reconcile_closing never match a real order.
         status = getattr(o, "status", "")
         return {
+            "order_id": str(getattr(o, "id", "") or "") or None,   # the venue id (a client_order_id ref resolves to it)
             "state": getattr(status, "value", str(status)),
             "filled_avg_price": getattr(o, "filled_avg_price", None),
             "filled_qty": getattr(o, "filled_qty", None),

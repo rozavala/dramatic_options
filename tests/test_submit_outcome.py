@@ -1,14 +1,20 @@
-"""#554 review — a submit that times out (or is refused as a duplicate client_order_id) may still be live at the venue.
+"""#554 — a submit that may have been placed is looked up by client_order_id, never resent, never booked twice.
 
-The broker never resends it: it asks the venue by client_order_id. Found live/filled and matching → journalled and
-reconciled as usual (unless the journal already holds that venue id). Found ENDED → never adopted (the refusal as it
-came). Not there (404), the lookup fails, or a mismatch → OUTCOME UNKNOWN: journalled pending under the
-client_order_id, paged priority 1, never placed again while unknown; a later tick's lookup decides (found → adopted;
-still absent once the submit is past ``carry.NOT_FOUND_GRACE`` → ended, nothing filled).
+"May have been placed" is anything but a definite venue 4xx refusal (a timeout, a dropped connection, a persisting
+5xx/504, a broken or unparseable reply), or the venue's duplicate-client_order_id refusal. The broker asks the venue:
+- found ENDED → never adopted (the refusal as it came; paged if it filled contracts the journal lacks);
+- found but its symbol/side/legs/qty differ → never adopted (FAILED, paged);
+- found live/filled and matching → journalled and reconciled as usual, unless the journal already holds that venue id
+  (``broker.guard_found_order``); a vertical's legs are re-read nested by venue id;
+- not there (404), the lookup fails, an unrecognised state, or legs that can't be read → OUTCOME UNKNOWN: journalled
+  pending/closing under its reference, dated at the send, paged once per position per ET day, never placed again
+  while unknown. A later tick's lookup decides: found → re-keyed to the venue id and reconciled (refused if the
+  journal already holds it); still absent once the send is past ``carry.NOT_FOUND_GRACE`` and on this venue → ended.
+Each close attempt has its own client_order_id (``-a{n}``), so an id names one order (round 3).
 
 No network: ``HttpVenue`` replaces requests' transport (``HTTPAdapter.send``) with an in-memory Alpaca that holds
-orders, answers the endpoints the broker uses, and injects faults: ``drop`` (the request never arrives, then a read
-timeout) and ``lost_reply`` (the venue processes it, the reply never comes back).
+orders, answers the endpoints the broker uses (legs nested only on a nested by-id read), and injects faults (see
+``HttpVenue.faults``).
 """
 from __future__ import annotations
 
@@ -114,11 +120,13 @@ class HttpVenue:
             return 200, self.orders[oid]
         if method == "GET" and path == "/v2/orders:by_client_order_id":
             o = self.by_coid(query["client_order_id"][0])
-            return (200, o) if o else (404, NOT_FOUND)
+            return (200, {**o, "legs": None}) if o else (404, NOT_FOUND)   # Alpaca nests legs only on request
         if path.startswith("/v2/orders/"):
             o = self.orders.get(path.rsplit("/", 1)[1])
             if o is None:
                 return 404, NOT_FOUND
+            if method == "GET" and str((query.get("nested") or [""])[0]).lower() != "true":
+                return 200, {**o, "legs": None}
             if method == "DELETE":
                 if o["status"] in ("accepted", "new", "partially_filled"):
                     o["status"] = "canceled"
@@ -216,7 +224,7 @@ def test_a_404_right_after_a_timeout_is_outcome_unknown_not_not_placed(venue):
     venue.fault("POST", "/v2/orders", "late")
     fill = _buy(_broker())
     assert fill.filled and fill.pending and fill.unknown and fill.order_id == COID
-    assert venue.pages[-1][0][0] == "ORDER OUTCOME UNKNOWN" and venue.pages[-1][1] == {"priority": 1}
+    assert venue.pages == []                        # the caller pages it, once per position per ET day (round 3)
     venue.land()                                    # … and it does land
     assert _broker().order_status(COID)["state"] == "accepted"     # the next tick's lookup adopts it
 
@@ -232,9 +240,7 @@ def test_lookup_failure_is_outcome_unknown_pending_under_the_client_order_id(ven
     venue.fault("POST", "/v2/orders", "lost_reply")
     venue.fault("GET", "/v2/orders:by_client_order_id", "drop")
     fill = _buy(_broker())
-    assert fill.filled and fill.pending and fill.unknown and fill.order_id == COID
-    (title, msg), kw = venue.pages[-1]
-    assert title == "ORDER OUTCOME UNKNOWN" and kw == {"priority": 1} and COID in msg
+    assert fill.filled and fill.pending and fill.unknown and fill.order_id == COID and COID in fill.note
 
 
 def test_a_504_resend_refused_as_duplicate_is_found_not_failed(venue):
@@ -606,10 +612,21 @@ def _mon(conn, b, et):
                                      dry_run=False)
 
 
+def _booked_sold(conn, pid):
+    r = conn.execute("SELECT status, contracts, rationale FROM convexity_positions WHERE id = ?", (pid,)).fetchone()
+    parts = json.loads(r["rationale"]).get("partial_closes", [])
+    return r, parts, sum(p["qty"] for p in parts) + (int(r["contracts"]) if r["status"] == "closed" else 0)
+
+
+def _venue_sold(v):
+    return sum(int(float(o["filled_qty"])) for o in v.orders.values())
+
+
 def test_B_a_part_filled_then_cancelled_close_is_never_rebooked(venue, convexity_db):
     """Delta review B (the reviewer's repro through the monitor). On 03f501a the duplicate refusal of the same-day
     re-fire was looked up and the old, ended order adopted: 4 sold contracts booked 3x and the row closed while the
-    venue still held 6. It must end as on main: 4 booked once, the row open with 6, CLOSE REFUSED."""
+    venue still held 6. Now the 4 are booked once, recorded under the VENUE id, and the retry is a fresh close attempt
+    with its own id (round 3) selling the 6 the venue still holds."""
     conn, b = convexity_db, _broker()
     pid = _open_position(conn)
     _mon(conn, b, "2026-11-30T10:00:05-05:00")                   # sell 10 @ 0.50 → resting
@@ -617,11 +634,44 @@ def test_B_a_part_filled_then_cancelled_close_is_never_rebooked(venue, convexity
     o1.update(status="canceled", filled_qty="4", filled_avg_price="0.5")   # 4 fill, then the order is cancelled
     for hhmm in ("10:30", "11:00", "11:30"):
         _mon(conn, b, f"2026-11-30T{hhmm}:05-05:00")
-    r = conn.execute("SELECT status, contracts, rationale FROM convexity_positions WHERE id = ?", (pid,)).fetchone()
-    parts = json.loads(r["rationale"]).get("partial_closes", [])
-    assert r["status"] == "open" and r["contracts"] == 6
-    assert [p["qty"] for p in parts] == [4] and len(venue.orders) == 1
-    assert any(p[0][0] == "CLOSE REFUSED" for p in venue.pages)
+    r, parts, booked = _booked_sold(conn, pid)
+    assert [(p["qty"], p["order_id"]) for p in parts] == [(4, o1["id"])]
+    assert r["status"] == "closing" and r["contracts"] == 6 and booked == _venue_sold(venue) == 4
+    (o2,) = [o for o in venue.orders.values() if o["id"] != o1["id"]]
+    assert o2["client_order_id"].endswith("-a1") and float(o2["qty"]) == 6
+
+
+@pytest.mark.parametrize("bad_ticks", [1, 2])
+def test_R1_an_unknown_close_retry_never_resolves_to_the_settled_attempt(venue, convexity_db, bad_ticks):
+    """Round 3 item 1 (the reviewer's repro): the retry after a part-filled-then-cancelled close is lost (POST and
+    lookup time out) on one or two ticks. On b684a2c its row, keyed by the REUSED client order id, resolved to the
+    settled first attempt and re-booked its fills (8 of 10 sold on one bad tick; the row closed, +$300, on two).
+    Each attempt now has its own id, so the journal never books more than the venue sold."""
+    conn, b = convexity_db, _broker()
+    pid = _open_position(conn)
+    _mon(conn, b, "2026-11-30T10:00:05-05:00")
+    (o1,) = venue.orders.values()
+    o1.update(status="canceled", filled_qty="4", filled_avg_price="0.5")
+    for i, hhmm in enumerate(("10:30", "11:00", "11:30", "12:00")):
+        orig = venue.send
+        if i < bad_ticks:          # this tick's retry: its POST and its lookup both time out (the reconcile read works)
+            armed = {"post": False}
+
+            def send(request, timeout, _orig=orig, _a=armed):
+                if request.method == "POST":
+                    _a["post"] = True
+                    raise requests.exceptions.ReadTimeout("Read timed out.", request=request)
+                if _a["post"] and request.method == "GET" and ":by_client_order_id" in request.url:
+                    _a["post"] = False
+                    raise requests.exceptions.ReadTimeout("Read timed out.", request=request)
+                return _orig(request, timeout)
+
+            venue.send = send
+        _mon(conn, b, f"2026-11-30T{hhmm}:05-05:00")
+        venue.send = orig
+        r, parts, booked = _booked_sold(conn, pid)
+        assert booked <= _venue_sold(venue) == 4, (hhmm, booked)
+    assert r["status"] in ("open", "closing") and int(r["contracts"]) + booked == 10
 
 
 def test_an_adopted_order_the_journal_already_holds_is_refused(venue, convexity_db):
@@ -666,7 +716,7 @@ def test_the_smoke_and_drill_scripts_treat_not_found_as_terminal():
     assert 'TERMINAL = ("filled", "canceled", "cancelled", "expired", "rejected", "not_found")' in drill
 
 
-def test_cancel_and_settle_believes_not_found_only_after_the_grace():
+def test_cancel_and_settle_believes_not_found_only_after_the_grace(convexity_db):
     from datetime import timedelta
 
     class Gone:
@@ -681,8 +731,8 @@ def test_cancel_and_settle_believes_not_found_only_after_the_grace():
              "rationale": json.dumps({"unknown_submit": {"ref": COID, "at": (now - timedelta(minutes=2)).isoformat()}})}
     old = {**young, "rationale": json.dumps({"unknown_submit": {"ref": COID,
                                                                 "at": (now - timedelta(minutes=6)).isoformat()}})}
-    assert carry.cancel_and_settle(Gone(), COID, pos=young, now=now) is None
-    assert carry.cancel_and_settle(Gone(), COID, pos=old, now=now) == {"state": "canceled"}
+    assert carry.cancel_and_settle(Gone(), COID, pos=young, now=now, conn=convexity_db) is None
+    assert carry.cancel_and_settle(Gone(), COID, pos=old, now=now, conn=convexity_db) == {"state": "canceled"}
     assert carry.cancel_and_settle(Gone(), COID) is None          # no row to date it: never believed
 
 
@@ -805,3 +855,184 @@ def test_an_unknown_vertical_close_is_dated(venue, convexity_db, monkeypatch):
     r = convexity_db.execute("SELECT status, close_order_id, rationale FROM convexity_positions WHERE id = ?",
                              (row["id"],)).fetchone()
     assert r["status"] == "closing" and json.loads(r["rationale"])["unknown_submit"]["ref"] == r["close_order_id"]
+
+
+# ── round 3 ─────────────────────────────────────────────────────────────────────────────────────────────────
+
+def test_each_close_attempt_has_its_own_client_order_id(convexity_db):
+    import state
+    from broker import make_client_order_id
+
+    pid = _open_position(convexity_db)
+    row = lambda: convexity_db.execute("SELECT * FROM convexity_positions WHERE id=?", (pid,)).fetchone()  # noqa: E731
+    ids = []
+    for _ in range(3):
+        ids.append(make_client_order_id("close", C, "2026-11-30", attempt=state.close_attempts(row())))
+        state.begin_close_convexity_position(convexity_db, pid, close_order_id=ids[-1], reason="x", as_of="t")
+        state.revert_closing_to_open(convexity_db, pid, reason="close_canceled")
+    assert ids == ["do-close-AG270716P00009000-2026-11-30", "do-close-AG270716P00009000-2026-11-30-a1",
+                   "do-close-AG270716P00009000-2026-11-30-a2"]
+
+
+def test_a_resolved_client_order_id_is_re_keyed_to_the_venue_id(venue, convexity_db):
+    b = _broker()
+    venue.fault("POST", "/v2/orders", "late")
+    _l1(convexity_db, b)
+    venue.land()
+    (o,) = venue.orders.values()
+    o.update(status="filled", filled_qty=o["qty"], filled_avg_price="1.0")
+    _tick(convexity_db, b, "2026-01-02T15:55:00-05:00", market_open=False, entries_ok=False)
+    row = convexity_db.execute("SELECT status, order_id FROM convexity_positions").fetchone()
+    assert row["status"] == "open" and row["order_id"] == o["id"]
+
+
+def test_a_client_order_id_resolving_to_a_journalled_order_is_never_booked(venue, convexity_db):
+    """Defence in depth: whatever led a row's client order id to an order the journal already holds (here: this row's
+    own partial close), the reconcile reverts it and pages instead of booking it again."""
+    import state
+
+    conn, b = convexity_db, _broker()
+    pid = _open_position(conn)
+    held = b.submit_paper(contract_symbol=C, qty=10, side="sell", limit_price=0.5, client_order_id="do-close-X")
+    venue.set("do-close-X", status="canceled", filled_qty="4", filled_avg_price="0.5")
+    state.begin_close_convexity_position(conn, pid, close_order_id=held.order_id, reason="r", as_of="t")
+    _mon(conn, b, "2026-11-30T10:30:05-05:00")                   # books the 4 under the venue id, reopens 6
+    state.begin_close_convexity_position(conn, pid, close_order_id="do-close-X", reason="r", as_of="t")
+    _mon(conn, b, "2026-11-30T11:00:05-05:00")
+    r, parts, booked = _booked_sold(conn, pid)
+    assert booked == 4 and len(parts) == 1 and r["status"] in ("open", "closing")
+    assert any(p[0][0] == "ORDER ALREADY IN THE JOURNAL" for p in venue.pages)
+
+
+def test_the_grace_runs_from_the_send_not_the_cycle_start(venue, convexity_db):
+    """Round 3 item 2 (the reviewer's repro): a slow L1 sends at 15:59:20; the 16:00:01 L2 must not drop it."""
+    conn, b = convexity_db, _broker()
+    clock = _clock("2026-01-02T15:50:00-05:00")
+
+    class SlowProvider(SyntheticChainProvider):
+        def chain(self, symbol):            # 9 min 20 s of slow reads before the submit
+            clock.advance(560)
+            return super().chain(symbol)
+
+    venue.fault("POST", "/v2/orders", "late")
+    paper_loop.run_paper_cycle(config=CFG, conn=conn, clock=clock, provider=SlowProvider(as_of=clock.now().date()),
+                               broker=b, themes=[Theme("copper", "FCX", "bullish", "cheap")], run_id=None)
+    stamp = json.loads(conn.execute("SELECT rationale FROM convexity_positions").fetchone()[0])["unknown_submit"]["at"]
+    assert datetime.fromisoformat(stamp) == clock.now()
+    _tick(conn, b, "2026-01-02T16:00:01-05:00", market_open=False, entries_ok=False)
+    assert _rows(conn)[0]["status"] == "pending"
+    venue.land()
+    _tick(conn, b, "2026-01-02T16:30:01-05:00", market_open=False, entries_ok=False)
+    assert _rows(conn)[0]["status"] == "carried" and venue.live() == []   # found, cancelled unfilled, carried
+
+
+def _lost_vertical(venue, nested_legs=True):
+    venue.fault("POST", "/v2/orders", "lost_reply")
+    if not nested_legs:
+        orig = venue._handle
+        venue._handle = lambda m, p, q, r: (lambda res: (res[0], {**res[1], "legs": None}) if isinstance(res[1], dict)
+                                            and "legs" in res[1] else res)(orig(m, p, q, r))
+    coid = "do-open-UUUU270716C00030000-2026-11-30"
+    return coid, _broker().submit_spread(long_symbol="UUUU270716C00030000", short_symbol="UUUU270716C00050000", qty=1,
+                                         action="open", limit_price=1.0, client_order_id=coid)
+
+
+def test_a_vertical_found_by_client_order_id_is_re_read_nested_and_adopted(venue):
+    """Round 3 item 3: a by-client-id read returns `legs: null`; the nested re-read by venue id compares the legs."""
+    coid, fill = _lost_vertical(venue)
+    vid = venue.by_coid(coid)["id"]
+    assert fill.filled and fill.pending and not fill.unknown and fill.order_id == vid
+    assert ("GET", f"/v2/orders/{vid}") in venue.log
+
+
+def test_a_vertical_whose_legs_cannot_be_read_is_unknown_under_its_venue_id(venue):
+    coid, fill = _lost_vertical(venue, nested_legs=False)
+    vid = venue.by_coid(coid)["id"]
+    assert fill.unknown and fill.pending and fill.order_id == vid and fill.found_order_id == vid
+    assert "ORDER MISMATCH UNDER CLIENT_ORDER_ID" not in [p[0][0] for p in venue.pages]
+
+
+def test_a_persistent_503_on_a_close_pages_once_a_day(venue, convexity_db):
+    """Round 3 nit (the reviewer's R4): every tick's close attempt is unknown under a 503; one page per ET day."""
+    conn, b = convexity_db, _broker()
+    _open_position(conn)
+    orig = venue._handle
+    venue._handle = lambda m, p, q, r: (503, {"message": "service unavailable"}) if m == "POST" else orig(m, p, q, r)
+    for hhmm in ("10:00", "10:30", "11:00", "11:30", "12:00"):
+        _mon(conn, b, f"2026-11-30T{hhmm}:05-05:00")
+    assert [p[0][0] for p in venue.pages].count("ORDER OUTCOME UNKNOWN") == 1
+    _mon(conn, b, "2026-12-01T10:00:05-05:00")
+    assert [p[0][0] for p in venue.pages].count("ORDER OUTCOME UNKNOWN") == 2
+
+
+def test_cancel_and_settle_never_ends_a_row_of_the_other_venue(convexity_db):
+    rid = convexity_db.execute("INSERT INTO runs (started_at, mode) VALUES ('2026-01-02T20:45:00+00:00', 'LIVE')"
+                               ).lastrowid
+
+    class PaperGone:
+        _paper = True
+
+        def cancel_order(self, oid):
+            pass
+
+        def order_status(self, oid):
+            return {"state": "not_found", "filled_qty": 0}
+
+    pos = {"run_id": rid, "opened_at": "2025-12-01T00:00:00+00:00", "rationale": "{}"}
+    now = datetime(2026, 1, 5, 18, 0, tzinfo=UTC)
+    assert carry.cancel_and_settle(PaperGone(), COID, pos=pos, now=now, conn=convexity_db) is None
+    assert carry.cancel_and_settle(PaperGone(), COID, pos={**pos, "run_id": None}, now=now,
+                                   conn=convexity_db) == {"state": "canceled"}
+
+
+def test_the_vertical_close_carries_its_attempt_number(venue, convexity_db, monkeypatch):
+    from broker import PaperBroker
+
+    row, p, cfg = _vertical(convexity_db, monkeypatch)
+    convexity_db.execute("UPDATE convexity_positions SET rationale = json_set(rationale, '$.close_attempts', 2)")
+    convexity_db.commit()
+    sent = []
+
+    class Stub(PaperBroker):
+        def submit_spread(self, **kw):
+            sent.append(kw["client_order_id"])
+            return super().submit_spread(**kw)
+
+    _late_tick(convexity_db, p, cfg, Stub(100_000.0))
+    assert len(sent) == 1 and sent[0].endswith("-a2")
+
+
+def test_an_unknown_close_is_dated_when_the_submit_returned(venue, convexity_db):
+    from broker import Fill, PaperBroker
+
+    conn = convexity_db
+    pid = _open_position(conn)
+    clock = _clock("2026-11-30T10:00:05-05:00")
+
+    class Slow(PaperBroker):          # the send takes 40 s and its outcome is unknown
+        _paper = True
+
+        def submit_paper(self, **kw):
+            clock.advance(40)
+            return Fill(True, 0.5, kw["qty"], "unknown", order_id=kw["client_order_id"], pending=True, unknown=True)
+
+    import monitor
+    from convexity_data import StaticQuoteProvider
+
+    monitor.monitor_positions(conn=conn, clock=clock, quote_provider=StaticQuoteProvider({C: 0.5}, {C: 0.5}),
+                              config=MCFG, broker=Slow(100_000.0), dry_run=False)
+    rat = json.loads(conn.execute("SELECT rationale FROM convexity_positions WHERE id=?", (pid,)).fetchone()[0])
+    assert datetime.fromisoformat(rat["unknown_submit"]["at"]) == clock.now()
+
+
+def test_a_degraded_venue_pages_a_carry_once_a_day_not_per_attempt(venue, convexity_db):
+    b = _broker()
+    _carried(convexity_db, b, venue)
+    n0 = len(venue.pages)
+    for hhmm in ("12:00", "12:30", "13:00"):         # each tick: the attempt's POST and its lookup are lost
+        venue.fault("POST", "/v2/orders", "drop")
+        venue.fault("GET", "/v2/orders:by_client_order_id", "drop")
+        _tick(convexity_db, b, f"2026-01-05T{hhmm}:05-05:00")
+    attempts = [r for r in _rows(convexity_db) if r["order_id"] and r["order_id"].startswith("do-open-FCX")]
+    assert len(attempts) >= 2
+    assert [p[0][0] for p in venue.pages[n0:]].count("ORDER OUTCOME UNKNOWN") == 1
