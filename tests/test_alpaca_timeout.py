@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import ast
 import json
+import subprocess
 from pathlib import Path
 
 import pytest
@@ -189,27 +190,59 @@ def _callee(call: ast.Call) -> str | None:
     return f.id if isinstance(f, ast.Name) else (f.attr if isinstance(f, ast.Attribute) else None)
 
 
-def test_every_alpaca_rest_client_construction_is_bounded():
-    """A new ``TradingClient(`` / ``*HistoricalDataClient(`` / ``NewsClient(`` anywhere outside tests must be the
-    first argument of ``with_request_timeout(...)``. (``AlpacaClient`` and the brokers apply it themselves.)"""
-    names = _alpaca_rest_client_names()
-    assert {"TradingClient", "StockHistoricalDataClient", "OptionHistoricalDataClient", "NewsClient"} <= names
+def _tracked_py_files() -> list[str]:
+    """The repo's tracked Python files (``git ls-files``), so nested worktrees, venvs and scratch copies never
+    count. Fails, never skips, if git can't list them."""
+    out = subprocess.run(["git", "-C", str(ROOT), "ls-files", "*.py"], capture_output=True, text=True, check=True)
+    return [p for p in out.stdout.splitlines() if p and not p.startswith("tests/")]
+
+
+def scan_unbounded_constructions(sources: dict[str, str], names: set[str]) -> tuple[list[str], int]:
+    """(raw sites, wrapped count) over ``{path: source}``. A construction is any call of an alpaca REST client
+    class, by its own name or an alias it was imported as (``from … import TradingClient as TC``); it is bounded
+    only as the first argument of ``with_request_timeout(...)`` (or an alias of it)."""
     raw, wrapped = [], 0
-    for path in sorted(ROOT.rglob("*.py")):
-        rel = path.relative_to(ROOT)
-        if rel.parts[0] in ("venv", ".venv", "tests", "node_modules") or ".git" in rel.parts:
-            continue
-        tree = ast.parse(path.read_text(), filename=str(rel))
-        bounded = {id(n.args[0]) for n in ast.walk(tree)
-                   if isinstance(n, ast.Call) and _callee(n) == "with_request_timeout" and n.args}
+    for rel, src in sources.items():
+        tree = ast.parse(src, filename=rel)
+        local, helpers = set(names), {"with_request_timeout"}
         for n in ast.walk(tree):
-            if isinstance(n, ast.Call) and _callee(n) in names:
+            if isinstance(n, ast.ImportFrom):
+                for a in n.names:
+                    if a.asname and a.name in names:
+                        local.add(a.asname)
+                    if a.asname and a.name == "with_request_timeout":
+                        helpers.add(a.asname)
+        bounded = {id(n.args[0]) for n in ast.walk(tree)
+                   if isinstance(n, ast.Call) and _callee(n) in helpers and n.args}
+        for n in ast.walk(tree):
+            if isinstance(n, ast.Call) and _callee(n) in local:
                 if id(n) in bounded:
                     wrapped += 1
                 else:
                     raw.append(f"{rel}:{n.lineno} {_callee(n)}(")
+    return raw, wrapped
+
+
+def test_every_alpaca_rest_client_construction_is_bounded():
+    """A new ``TradingClient(`` / ``*HistoricalDataClient(`` / ``NewsClient(`` in any tracked file outside tests must
+    be the first argument of ``with_request_timeout(...)``. (``AlpacaClient`` and the brokers apply it themselves.)"""
+    names = _alpaca_rest_client_names()
+    assert {"TradingClient", "StockHistoricalDataClient", "OptionHistoricalDataClient", "NewsClient"} <= names
+    files = _tracked_py_files()
+    assert "broker.py" in files and "data/alpaca_client.py" in files
+    raw, wrapped = scan_unbounded_constructions({p: (ROOT / p).read_text() for p in files}, names)
     assert not raw, "Alpaca client built without with_request_timeout (#554): " + ", ".join(raw)
     assert wrapped >= 8      # the scan sees the known sites (wrapper ×4, broker, 3 scripts) — never vacuous
+
+
+def test_the_guard_sees_an_aliased_import():
+    names = _alpaca_rest_client_names()
+    src = ("from alpaca.trading.client import TradingClient as TC\n"
+           "from data.alpaca_client import with_request_timeout as bound\n"
+           "a = TC('k', 's')\n"
+           "b = bound(TC('k', 's'))\n")
+    raw, wrapped = scan_unbounded_constructions({"x.py": src}, names)
+    assert raw == ["x.py:3 TC("] and wrapped == 1
 
 
 # ── the L1's opening equity read ────────────────────────────────────────────────────────────────────────────
