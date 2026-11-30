@@ -218,27 +218,35 @@ def test_journal_tail_reads_only_the_failing_invocation(monkeypatch):
     calls = _fake_systemd(monkeypatch, inv="deadbeef", scoped="run line 1\nCould not reach Alpaca\n",
                           plain="OLD RUN LINE")
     assert notify._journal_tail("l1.service") == "run line 1\nCould not reach Alpaca"
-    assert ["systemctl", "show", "-p", "InvocationID", "--value", "l1.service"] in calls
-    journal = [c for c in calls if c[0] == "journalctl"]
-    assert len(journal) == 1
-    assert "_SYSTEMD_INVOCATION_ID=deadbeef" in journal[0]
-    assert journal[0][journal[0].index("-n") + 1] == "40"
+    # Exact argv: the app's lines (_SYSTEMD_INVOCATION_ID) OR'd with PID 1's own lines about the run
+    # (INVOCATION_ID: "Main process exited", "Failed with result", "Consumed ..."), which are the cause of a timeout.
+    assert calls == [
+        ["systemctl", "show", "-p", "InvocationID", "--value", "l1.service"],
+        ["journalctl", "_SYSTEMD_INVOCATION_ID=deadbeef", "+", "INVOCATION_ID=deadbeef",
+         "-n", "40", "--no-pager", "-o", "cat"],
+    ]
 
 
 @pytest.mark.parametrize("inv", ["", None])
 def test_journal_tail_falls_back_to_last_20_lines_without_an_invocation_id(monkeypatch, inv):
     calls = _fake_systemd(monkeypatch, inv=inv, plain="fallback line")
     assert notify._journal_tail("l1.service") == "fallback line"
-    journal = [c for c in calls if c[0] == "journalctl"]
-    assert len(journal) == 1
-    assert not any(a.startswith("_SYSTEMD_INVOCATION_ID=") for a in journal[0])
-    assert journal[0][journal[0].index("-n") + 1] == "20"
+    assert calls[-1] == ["journalctl", "-u", "l1.service", "-n", "20", "--no-pager", "-o", "cat"]
+    assert [c for c in calls if c[0] == "journalctl"] == [calls[-1]]
 
 
 def test_journal_tail_falls_back_when_the_scoped_call_fails(monkeypatch):
     calls = _fake_systemd(monkeypatch, inv="deadbeef", scoped_fails=True, plain="fallback line")
     assert notify._journal_tail("l1.service") == "fallback line"
     assert len([c for c in calls if c[0] == "journalctl"]) == 2
+    assert calls[-1] == ["journalctl", "-u", "l1.service", "-n", "20", "--no-pager", "-o", "cat"]
+
+
+def test_journal_tail_falls_back_when_the_scoped_call_is_empty(monkeypatch):
+    # rc 0 but no lines (journal rotated, id unknown to the journal): the -n 20 tail beats a page with no excerpt.
+    calls = _fake_systemd(monkeypatch, inv="deadbeef", scoped="", plain="fallback line")
+    assert notify._journal_tail("l1.service") == "fallback line"
+    assert calls[-1] == ["journalctl", "-u", "l1.service", "-n", "20", "--no-pager", "-o", "cat"]
 
 
 def test_journal_tail_never_raises_when_the_tools_fail(monkeypatch):

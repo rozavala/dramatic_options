@@ -112,13 +112,16 @@ def _journal_tail(unit: str, lines: int = 20) -> str:
     """Best-effort recent journal for a failed unit (empty string on any error).
 
     Reads only the failing invocation's own lines (``_SYSTEMD_INVOCATION_ID``, #555) so an older run's output never
-    fills the excerpt; falls back to the unit's last ``lines`` lines when the id is unavailable or that call fails.
+    fills the excerpt; falls back to the unit's last ``lines`` lines when the id is unavailable, or that call fails or comes back
+    empty.
     """
     inv = _run(["systemctl", "show", "-p", "InvocationID", "--value", unit])
     if inv:
-        scoped = _run(["journalctl", "-u", unit, f"_SYSTEMD_INVOCATION_ID={inv}", "-n", "40",
-                       "--no-pager", "-o", "cat"])
-        if scoped is not None:
+        # The app's own lines (_SYSTEMD_INVOCATION_ID) OR'd with PID 1's lines about the run (INVOCATION_ID: "Main
+        # process exited", "Failed with result 'timeout'", "Consumed ..."), which are the cause of a timeout kill.
+        scoped = _run(["journalctl", f"_SYSTEMD_INVOCATION_ID={inv}", "+", f"INVOCATION_ID={inv}",
+                       "-n", "40", "--no-pager", "-o", "cat"])
+        if scoped:
             return scoped
     return _run(["journalctl", "-u", unit, "-n", str(lines), "--no-pager", "-o", "cat"]) or ""
 
