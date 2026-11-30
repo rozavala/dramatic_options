@@ -38,19 +38,35 @@ DEFAULT_CONNECT_TIMEOUT_S = 10.0
 DEFAULT_READ_TIMEOUT_S = 30.0
 
 
+MAX_TIMEOUT_S = 120.0     # a value above this is a typo, not a tuning: refused
+_HTTP_KEYS = frozenset({"connect_timeout_s", "read_timeout_s"})
+
+
 def alpaca_timeout(config: dict | None) -> tuple[float, float]:
     """The (connect, read) request timeout from ``config["alpaca_http"]``, defaulting each to the constants above.
-    A non-positive or non-finite value raises ``ValueError`` (fail-closed at startup, never an unbounded read)."""
-    http = (config or {}).get("alpaca_http") or {}
+
+    Raises ``ValueError`` (fail-closed, never an unbounded or silently-defaulted read) on: a block that isn't an
+    object, an unknown key (``_comment*`` keys aside — a misspelt key would otherwise be ignored), a value that
+    isn't a number (a bool or a string included), or one not in (0, ``MAX_TIMEOUT_S``]."""
+    http = (config or {}).get("alpaca_http")
+    if http is None:
+        http = {}
+    if not isinstance(http, dict):
+        raise ValueError(f"alpaca_http must be an object, got {http!r}")
+    unknown = sorted(k for k in http if not str(k).startswith("_") and k not in _HTTP_KEYS)
+    if unknown:
+        raise ValueError(f"alpaca_http: unknown key(s) {unknown} (expected {sorted(_HTTP_KEYS)})")
     return _validated((http.get("connect_timeout_s", DEFAULT_CONNECT_TIMEOUT_S),
                        http.get("read_timeout_s", DEFAULT_READ_TIMEOUT_S)))
 
 
 def _validated(timeout) -> tuple[float, float]:
-    connect, read = (float(v) for v in timeout)
-    if not all(math.isfinite(v) and v > 0 for v in (connect, read)):
-        raise ValueError(f"alpaca request timeout must be positive and finite, got {timeout!r}")
-    return connect, read
+    values = tuple(timeout)
+    if len(values) != 2 or any(isinstance(v, bool) or not isinstance(v, (int, float)) for v in values):
+        raise ValueError(f"alpaca request timeout must be two numbers (connect, read), got {timeout!r}")
+    if not all(math.isfinite(v) and 0 < v <= MAX_TIMEOUT_S for v in values):
+        raise ValueError(f"alpaca request timeout must be in (0, {MAX_TIMEOUT_S:g}] s, got {timeout!r}")
+    return float(values[0]), float(values[1])
 
 
 class _DefaultTimeoutAdapter(HTTPAdapter):

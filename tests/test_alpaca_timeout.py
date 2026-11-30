@@ -113,9 +113,44 @@ def test_config_timeout_and_validation():
     assert ac.alpaca_timeout({"alpaca_http": {"read_timeout_s": 60}}) == (DEFAULT[0], 60.0)
     shipped = json.loads((ROOT / "config.json").read_text())
     assert ac.alpaca_timeout(shipped) == (10.0, 30.0)
-    for bad in (0, -1, float("nan"), float("inf")):
+    assert ac.alpaca_timeout({"alpaca_http": {"_comment": "x", "connect_timeout_s": 5}}) == (5.0, DEFAULT[1])
+    for bad in (0, -1, float("nan"), float("inf"), 121, True, "30", None, [30]):
         with pytest.raises(ValueError):
             ac.alpaca_timeout({"alpaca_http": {"read_timeout_s": bad}})
+    for block in ({"read_timeout": 30}, {"read_timeout_s": 30, "retries": 2}, [10, 30], "30"):
+        with pytest.raises(ValueError):                 # a misspelt or unknown key is refused, never ignored
+            ac.alpaca_timeout({"alpaca_http": block})
+
+
+def test_a_bad_alpaca_http_block_stops_the_unit_before_anything_runs(monkeypatch):
+    monkeypatch.setattr(orchestrator, "kill_switch_active", lambda: False)
+    monkeypatch.setattr(orchestrator, "load_config", lambda: {"alpaca_http": {"read_timeout_s": 0}})
+    monkeypatch.setattr(orchestrator, "get_db", lambda c: pytest.fail("must stop before the DB is opened"))
+    with pytest.raises(ValueError):
+        orchestrator.run_once()
+
+
+def test_the_kill_cancel_still_runs_on_a_bad_alpaca_http_block_and_pages(convexity_db, monkeypatch,
+                                                                           stalled_transport):
+    import notify
+    import state
+
+    path = convexity_db.execute("PRAGMA database_list").fetchone()[2]
+    pages = []
+    monkeypatch.setattr(notify, "send", lambda *a, **k: pages.append((a[0], k)))
+    monkeypatch.setattr(orchestrator, "kill_switch_active", lambda: True)
+    monkeypatch.setattr(orchestrator, "load_config",
+                        lambda: {"safety": {"dry_run": False}, "alpaca_http": {"read_timeout_s": 0}})
+    monkeypatch.setattr(orchestrator, "get_db", lambda cfg: state.connect(path))
+    monkeypatch.setattr(orchestrator, "require_alpaca_credentials", lambda cfg: ("k", "s"))
+    state.record_convexity_position(
+        convexity_db, run_id=None, opened_at="2026-10-30T19:48:00+00:00", theme="t", symbol="AG", direction="bullish",
+        structure_kind="C", contract_symbol="AG270617C00020000", expiry="2027-06-17", strike=20.0, dte=230,
+        moneyness=0.2, contracts=3, entry_premium_per_contract=148.0, total_premium=444.0, status="pending",
+        order_id="11111111-1111-1111-1111-111111111111", rationale={})
+    assert orchestrator.run_once() == 0                 # the KILL halt holds
+    assert stalled_transport.methods[:1] == ["DELETE"] and stalled_transport[0] == DEFAULT   # the cancel was sent
+    assert ("KILL: invalid alpaca_http config", {"priority": 1}) in pages
 
 
 def test_a_real_client_without_a_session_is_refused():

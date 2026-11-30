@@ -322,19 +322,20 @@ def _stamp_council_health(conn, run_id: int, config: dict, router, catalysts=Non
 
 
 def _select_broker(config: dict, *, is_live: bool, api_key: str, secret_key: str,
-                   dry_run: bool, equity: float | None):
+                   dry_run: bool, equity: float | None, timeout: tuple[float, float] | None = None):
     """Pick the order broker: the REAL-MONEY ``AlpacaLiveBroker`` ONLY when ``is_live`` (the
     triple-gate ``config_loader.live_allowed`` result), else the paper endpoint. The live broker's
     per-order notional ceiling comes from ``safety.live_max_order_notional`` (absent → the broker
     rejects fail-closed). DRY_RUN gates transmission in both. PREREG_REAL_MONEY_BROKER §2/§3."""
     from data.alpaca_client import alpaca_timeout
 
+    timeout = timeout or alpaca_timeout(config)
     if is_live:
         return AlpacaLiveBroker(api_key, secret_key, dry_run=dry_run, equity=equity,
                                 max_order_notional=config.get("safety", {}).get("live_max_order_notional"),
                                 shared_reserve=config.get("safety", {}).get("shared_account_reserve_usd"),
-                                timeout=alpaca_timeout(config))
-    return AlpacaPaperBroker(api_key, secret_key, dry_run=dry_run, equity=equity, timeout=alpaca_timeout(config))
+                                timeout=timeout)
+    return AlpacaPaperBroker(api_key, secret_key, dry_run=dry_run, equity=equity, timeout=timeout)
 
 
 def _read_opening_equity(client) -> float:  # noqa: ANN001 — AlpacaClient, duck-typed
@@ -778,6 +779,25 @@ def run_discover(demo: bool = False) -> int:
             Path(demo_db.name).unlink(missing_ok=True)
 
 
+def _kill_timeout(config: dict) -> tuple[float, float]:
+    """The Alpaca timeout for the KILL-time cancel (#554 review). A bad ``alpaca_http`` block must not skip the
+    cancel: fall back to the defaults, and page it."""
+    from data.alpaca_client import DEFAULT_CONNECT_TIMEOUT_S, DEFAULT_READ_TIMEOUT_S, alpaca_timeout
+
+    try:
+        return alpaca_timeout(config)
+    except ValueError as e:
+        log.error("KILL: invalid alpaca_http (%s) — cancelling with the default timeouts", e)
+        try:
+            notify.send("KILL: invalid alpaca_http config",
+                        f"{e}. The KILL-time cancel ran with the default timeouts "
+                        f"({DEFAULT_CONNECT_TIMEOUT_S:g}s, {DEFAULT_READ_TIMEOUT_S:g}s); every other unit refuses "
+                        "to start until it is fixed.", priority=1)
+        except Exception:  # noqa: BLE001 — paging never breaks the KILL halt
+            log.warning("KILL alpaca_http page failed to send")
+        return DEFAULT_CONNECT_TIMEOUT_S, DEFAULT_READ_TIMEOUT_S
+
+
 def _cancel_resting_entries_on_kill(cli_live: bool, demo: bool) -> int:
     """#389 (operator word 2026-10-29, option a): under the KILL switch, cancel this project's own RESTING ENTRY
     orders, so nothing new can fill after a kill. That means the journal's 'pending' rows (an L1 entry or a carry
@@ -808,7 +828,8 @@ def _cancel_resting_entries_on_kill(cli_live: bool, demo: bool) -> int:
                 is_live = live_allowed(config, cli_live)
                 api_key, secret_key = require_alpaca_credentials(config)   # raising here changes nothing
                 broker = _select_broker(config, is_live=is_live, api_key=api_key, secret_key=secret_key,
-                                        dry_run=bool(config.get("safety", {}).get("dry_run", True)), equity=None)
+                                        dry_run=bool(config.get("safety", {}).get("dry_run", True)), equity=None,
+                                        timeout=_kill_timeout(config))
                 now_iso = datetime.now(UTC).isoformat()
                 for pos in pending:
                     run = conn.execute("SELECT mode FROM runs WHERE id = ?", (pos["run_id"],)).fetchone() \
@@ -869,6 +890,9 @@ def run_once(cli_live: bool = False, demo: bool = False, monitor_only: bool = Fa
         return 0
 
     config = load_config()
+    from data.alpaca_client import alpaca_timeout
+
+    alpaca_timeout(config)   # #554: a bad alpaca_http block stops the unit here, before anything runs (fail-closed)
     is_live = live_allowed(config, cli_live)
     mode = "DEMO (offline synthetic)" if demo else ("LIVE" if is_live else "PAPER")
     _banner(mode + (" · MONITOR-ONLY" if monitor_only else ""))
