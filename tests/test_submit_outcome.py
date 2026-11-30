@@ -14,7 +14,7 @@ from __future__ import annotations
 
 import json
 import uuid
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from urllib.parse import parse_qs, urlparse
 
@@ -421,6 +421,8 @@ def test_l1_entry_late_landing_is_journalled_and_adopted(venue, convexity_db):
     assert _l1(convexity_db, b).opened == 1
     (row,) = _rows(convexity_db)
     assert row["status"] == "pending" and row["order_id"].startswith("do-open-FCX")
+    rat = json.loads(convexity_db.execute("SELECT rationale FROM convexity_positions").fetchone()[0])
+    assert rat["unknown_submit"]["ref"] == row["order_id"] and rat["unknown_submit"]["at"].startswith("2026-01-02T")
     venue.land()
     venue.set(row["order_id"], status="filled", filled_qty="1", filled_avg_price="1.0")
     _tick(convexity_db, b, "2026-01-02T15:55:00-05:00")
@@ -662,3 +664,144 @@ def test_the_smoke_and_drill_scripts_treat_not_found_as_terminal():
     drill = (root / "scripts" / "drill_exit_paths.py").read_text()
     assert smoke.count('("canceled", "cancelled", "expired", "rejected", "not_found")') == 2
     assert 'TERMINAL = ("filled", "canceled", "cancelled", "expired", "rejected", "not_found")' in drill
+
+
+def test_cancel_and_settle_believes_not_found_only_after_the_grace():
+    from datetime import timedelta
+
+    class Gone:
+        def cancel_order(self, oid):
+            pass
+
+        def order_status(self, oid):
+            return {"state": "not_found", "filled_qty": 0}
+
+    now = datetime(2026, 1, 5, 18, 0, tzinfo=UTC)
+    young = {"opened_at": "2025-12-01T00:00:00+00:00",
+             "rationale": json.dumps({"unknown_submit": {"ref": COID, "at": (now - timedelta(minutes=2)).isoformat()}})}
+    old = {**young, "rationale": json.dumps({"unknown_submit": {"ref": COID,
+                                                                "at": (now - timedelta(minutes=6)).isoformat()}})}
+    assert carry.cancel_and_settle(Gone(), COID, pos=young, now=now) is None
+    assert carry.cancel_and_settle(Gone(), COID, pos=old, now=now) == {"state": "canceled"}
+    assert carry.cancel_and_settle(Gone(), COID) is None          # no row to date it: never believed
+
+
+def test_an_unknown_close_is_dated_and_ends_only_after_the_grace(venue, convexity_db):
+    """A close's row was opened long ago: the grace runs from the close's own submit (rationale.unknown_submit)."""
+    conn, b = convexity_db, _broker()
+    pid = _open_position(conn)
+    venue.fault("POST", "/v2/orders", "drop")
+    venue.fault("GET", "/v2/orders:by_client_order_id", "drop")
+    _mon(conn, b, "2026-11-30T10:00:05-05:00")
+    r = conn.execute("SELECT status, close_order_id, rationale FROM convexity_positions WHERE id=?", (pid,)).fetchone()
+    assert r["status"] == "closing" and r["close_order_id"].startswith("do-close-")
+    assert json.loads(r["rationale"])["unknown_submit"]["ref"] == r["close_order_id"]
+    _mon(conn, b, "2026-11-30T10:03:05-05:00")                   # 404, 3 min after the submit: not yet believed
+    assert conn.execute("SELECT status FROM convexity_positions WHERE id=?", (pid,)).fetchone()[0] == "closing"
+    _mon(conn, b, "2026-11-30T10:30:05-05:00")                   # still absent 30 min on: ended → reopened, re-fired
+    assert len(venue.orders) == 1                                # the re-fire under the same coid now landed once
+
+
+def test_a_close_never_adopts_a_live_order_another_row_already_holds(venue, convexity_db):
+    """The monitor runs guard_found_order: a same-day re-fire refused as a duplicate whose live order is already a
+    journal row's close order is CLOSE REFUSED, never a second 'closing' on it."""
+    import state
+
+    conn, b = convexity_db, _broker()
+    held = b.submit_paper(contract_symbol=C, qty=10, side="sell", limit_price=0.5,
+                          client_order_id="do-close-AG270716P00009000-2026-11-30")   # live at the venue
+    other = _open_position(conn)
+    state.begin_close_convexity_position(conn, other, close_order_id=held.order_id, reason="profit_take",
+                                         as_of="2026-11-30T14:00:00+00:00")
+    pid = _open_position(conn)
+    _mon(conn, b, "2026-11-30T10:00:05-05:00")
+    r = conn.execute("SELECT status, close_order_id FROM convexity_positions WHERE id=?", (pid,)).fetchone()
+    assert r["status"] == "open" and r["close_order_id"] is None
+    assert any(p[0][0] == "CLOSE REFUSED" for p in venue.pages)
+
+
+def test_order_id_referenced_sees_partial_closes_and_carry_intents(convexity_db):
+    import state
+
+    pid = _open_position(convexity_db)
+    assert not state.order_id_referenced(convexity_db, "aaaa-1")
+    convexity_db.execute("UPDATE convexity_positions SET rationale = ? WHERE id = ?",
+                         (json.dumps({"partial_closes": [{"qty": 4, "order_id": "aaaa-1"}],
+                                      "carry_intent": {"l1_order_id": "bbbb-2"}}), pid))
+    convexity_db.commit()
+    assert state.order_id_referenced(convexity_db, "aaaa-1") and state.order_id_referenced(convexity_db, "bbbb-2")
+    assert not state.order_id_referenced(convexity_db, "aaaa")      # a whole id, never a prefix
+
+
+# ── the guard and the dating at every caller (stub brokers return what the Alpaca broker would) ─────────────
+
+def _found(order_id, **kw):
+    from broker import Fill
+
+    return Fill(True, 1.0, 1, f"found {order_id}", order_id=order_id, pending=True, found_order_id=order_id, **kw)
+
+
+def test_the_l1_entry_runs_the_guard(venue, convexity_db):
+    from broker import PaperBroker
+
+    held = _open_position(convexity_db)                           # AG: a row already holding venue order "v-1"
+    convexity_db.execute("UPDATE convexity_positions SET order_id = 'v-1' WHERE id = ?", (held,))
+    convexity_db.commit()
+
+    class Stub(PaperBroker):
+        def submit_paper(self, **kw):
+            return _found("v-1")
+
+    res = _l1(convexity_db, Stub(100_000.0))
+    assert res.opened == 0 and _last_decision(convexity_db) == "veto-fill"
+
+
+def _vertical(conn, monkeypatch):
+    from tests.test_vertical_order_path import OverCapProvider, _cycle, _no_kill, _on
+
+    _no_kill(monkeypatch)
+    p = OverCapProvider()
+    _cycle(conn, _on(), provider=p)
+    (row,) = conn.execute("SELECT * FROM convexity_positions").fetchall()
+    assert row["short_contract_symbol"]
+    return row, p, _on()
+
+
+def _late_tick(conn, p, cfg, b):
+    import monitor
+    from tests.test_vertical_order_path import EXP
+
+    late = FixedClock(datetime.combine(EXP - timedelta(days=10), datetime.min.time(), UTC))   # the time stop fires
+    monitor.monitor_positions(conn=conn, clock=late, quote_provider=p, config=cfg, broker=b, dry_run=False)
+
+
+def test_the_vertical_close_runs_the_guard(venue, convexity_db, monkeypatch):
+    from broker import PaperBroker
+
+    row, p, cfg = _vertical(convexity_db, monkeypatch)
+    other = _open_position(convexity_db)
+    convexity_db.execute("UPDATE convexity_positions SET close_order_id = 'v-2' WHERE id = ?", (other,))
+    convexity_db.commit()
+
+    class Stub(PaperBroker):
+        def submit_spread(self, **kw):
+            return _found("v-2")
+
+    _late_tick(convexity_db, p, cfg, Stub(100_000.0))
+    r = convexity_db.execute("SELECT status FROM convexity_positions WHERE id = ?", (row["id"],)).fetchone()
+    assert r["status"] == "open" and any(x[0][0] == "VERTICAL CLOSE REFUSED" for x in venue.pages)
+
+
+def test_an_unknown_vertical_close_is_dated(venue, convexity_db, monkeypatch):
+    from broker import Fill, PaperBroker
+
+    row, p, cfg = _vertical(convexity_db, monkeypatch)
+
+    class Stub(PaperBroker):
+        def submit_spread(self, **kw):
+            return Fill(True, 7.8, 1, "unknown", order_id=kw["client_order_id"], pending=True, unknown=True)
+
+    _late_tick(convexity_db, p, cfg, Stub(100_000.0))
+    r = convexity_db.execute("SELECT status, close_order_id, rationale FROM convexity_positions WHERE id = ?",
+                             (row["id"],)).fetchone()
+    assert r["status"] == "closing" and json.loads(r["rationale"])["unknown_submit"]["ref"] == r["close_order_id"]
