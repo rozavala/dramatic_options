@@ -1579,8 +1579,8 @@ def latest_run_deliberation(conn) -> list[dict]:
 
 
 def curation_panel(conn, config: dict, market=None) -> dict:
-    """The two curation reports (REUSE). Market-touching → caller passes a NO-FETCH MarketData; a cache miss
-    raises CacheMiss → surfaced 'accruing' by :func:`safe`. ``market=None`` → skip (accruing)."""
+    """The two curation reports (REUSE). Market-touching → caller passes a NO-FETCH MarketData; both reports
+    count a name with no cached bars as unresolved (#552), and any other failure is surfaced by :func:`safe`. ``market=None`` → skip (accruing)."""
     if market is None:
         return {"cluster": {"error": "no market (accruing)"}, "basket": {"error": "no market (accruing)"}}
     import basket_quality
