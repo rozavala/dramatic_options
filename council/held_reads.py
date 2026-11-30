@@ -299,11 +299,12 @@ class _LiveDeps:
     def _ensure(self) -> None:
         if self._client is None:
             from config_loader import require_alpaca_credentials
-            from data.alpaca_client import AlpacaClient
+            from data.alpaca_client import AlpacaClient, alpaca_timeout
             from data.cache import PointInTimeCache
 
             api_key, secret_key = require_alpaca_credentials(self.config)
-            self._client = AlpacaClient(api_key, secret_key, paper=self.config["alpaca"]["paper"])
+            self._client = AlpacaClient(api_key, secret_key, paper=self.config["alpaca"]["paper"],
+                                        timeout=alpaca_timeout(self.config))
             self._cache = PointInTimeCache(self.config.get("cache", {}).get("dir", "data/cache"))
 
     def inputs(self, as_of: datetime) -> PackInputs:

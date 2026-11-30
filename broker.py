@@ -147,10 +147,15 @@ class _AlpacaBrokerBase:
     _paper: bool = True         # subclass fixes the endpoint (paper vs real-money)
     _venue: str = "paper"       # log tag ("paper" | "LIVE — REAL MONEY")
 
-    def __init__(self, api_key: str, secret_key: str, *, dry_run: bool = True, equity: float | None = None) -> None:
+    def __init__(self, api_key: str, secret_key: str, *, dry_run: bool = True, equity: float | None = None,
+                 timeout: tuple[float, float] | None = None) -> None:
         from alpaca.trading.client import TradingClient
 
-        self._trading = TradingClient(api_key, secret_key, paper=self._paper)
+        from data.alpaca_client import with_request_timeout
+
+        # #554: every request bounded. A submit that times out lands in submit_*'s except → an unfilled Fill. It is
+        # never resent (it may have reached the venue); the existing venue/journal checks own what happens next.
+        self._trading = with_request_timeout(TradingClient(api_key, secret_key, paper=self._paper), timeout)
         self._dry_run = bool(dry_run)
         self._equity_override = equity
 
@@ -370,8 +375,8 @@ class AlpacaLiveBroker(_AlpacaBrokerBase):
 
     def __init__(self, api_key: str, secret_key: str, *, dry_run: bool = True,
                  equity: float | None = None, max_order_notional: float | None = None,
-                 shared_reserve: float | None = None) -> None:
-        super().__init__(api_key, secret_key, dry_run=dry_run, equity=equity)
+                 shared_reserve: float | None = None, timeout: tuple[float, float] | None = None) -> None:
+        super().__init__(api_key, secret_key, dry_run=dry_run, equity=equity, timeout=timeout)
         self._max_order_notional = max_order_notional
         # Shared-account buying-power reserve (PREREG_REAL_MONEY_BROKER §3a, 2026-10-03; finance#947 §4):
         # what this project must leave untouched for the other projects (alpha_options' declared max risk).

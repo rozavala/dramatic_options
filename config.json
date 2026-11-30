@@ -271,5 +271,10 @@
     "carry_step_minutes": 60,
     "carry_close_buffer_min": 30
   },
+  "alpaca_http": {
+    "_comment": "#554: the (connect, read) timeout in seconds on every Alpaca REST request (data/alpaca_client.with_request_timeout). alpaca-py sets none, so one stalled read hung DEV's L1 for 17 min on 2026-11-30. Read is per socket read (time to the first byte, then between bytes), not per call; the slowest stretch of Alpaca reads in the Oct-Nov journals was well under it (L0: <=20 s for a whole segment; L2: 43 chain-read marks in <=100 s). A timeout raises through the caller's existing fail-closed handling; nothing is retried here except the L1/L2 opening equity read (once).",
+    "connect_timeout_s": 10,
+    "read_timeout_s": 30
+  },
   "themes_path": "themes.json"
 }

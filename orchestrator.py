@@ -327,11 +327,27 @@ def _select_broker(config: dict, *, is_live: bool, api_key: str, secret_key: str
     triple-gate ``config_loader.live_allowed`` result), else the paper endpoint. The live broker's
     per-order notional ceiling comes from ``safety.live_max_order_notional`` (absent → the broker
     rejects fail-closed). DRY_RUN gates transmission in both. PREREG_REAL_MONEY_BROKER §2/§3."""
+    from data.alpaca_client import alpaca_timeout
+
     if is_live:
         return AlpacaLiveBroker(api_key, secret_key, dry_run=dry_run, equity=equity,
                                 max_order_notional=config.get("safety", {}).get("live_max_order_notional"),
-                                shared_reserve=config.get("safety", {}).get("shared_account_reserve_usd"))
-    return AlpacaPaperBroker(api_key, secret_key, dry_run=dry_run, equity=equity)
+                                shared_reserve=config.get("safety", {}).get("shared_account_reserve_usd"),
+                                timeout=alpaca_timeout(config))
+    return AlpacaPaperBroker(api_key, secret_key, dry_run=dry_run, equity=equity, timeout=alpaca_timeout(config))
+
+
+def _read_opening_equity(client) -> float:  # noqa: ANN001 — AlpacaClient, duck-typed
+    """The cycle's first broker read, retried ONCE after a timeout or connection error (#554): one stalled
+    connection must not cost the day's council. A second failure, or any other error (auth, API), propagates to
+    the caller's fail-closed exit unchanged. Reads only — an order submit is never retried."""
+    import requests
+
+    try:
+        return client.get_equity()
+    except (requests.exceptions.Timeout, requests.exceptions.ConnectionError) as e:
+        log.warning("Alpaca equity read failed (%s: %s) — retrying once", type(e).__name__, e)
+        return client.get_equity()
 
 
 def _newest_periodic_lookup(cache, edgar_client, now):
@@ -577,11 +593,11 @@ def run_discover(demo: bool = False) -> int:
             except ConfigError as e:
                 log.error("%s", e)
                 return 1
-            from data.alpaca_client import AlpacaClient
+            from data.alpaca_client import AlpacaClient, alpaca_timeout
             from data.cache import PointInTimeCache
             from data.market import MarketData, default_fetch_window
 
-            client = AlpacaClient(api_key, secret_key, paper=config["alpaca"]["paper"])
+            client = AlpacaClient(api_key, secret_key, paper=config["alpaca"]["paper"], timeout=alpaca_timeout(config))
             clock = LiveClock(client)
             as_of = clock.now()
             fetch_start, _ = default_fetch_window(as_of)
@@ -889,12 +905,12 @@ def run_once(cli_live: bool = False, demo: bool = False, monitor_only: bool = Fa
                 log.error("%s", e)
                 log.error("(No Alpaca creds — use `python orchestrator.py --demo` for an offline run.)")
                 return 1
-            from data.alpaca_client import AlpacaClient
+            from data.alpaca_client import AlpacaClient, alpaca_timeout
             from data.cache import PointInTimeCache
 
-            client = AlpacaClient(api_key, secret_key, paper=config["alpaca"]["paper"])
+            client = AlpacaClient(api_key, secret_key, paper=config["alpaca"]["paper"], timeout=alpaca_timeout(config))
             try:
-                equity = client.get_equity()
+                equity = _read_opening_equity(client)
             except Exception as e:  # noqa: BLE001 — fail-closed
                 log.error("Could not reach Alpaca: %s", e)
                 return 1

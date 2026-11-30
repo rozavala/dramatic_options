@@ -75,16 +75,17 @@ def _build_market(config: dict) -> sc.MarketAccess:
 
     from config_loader import require_alpaca_credentials
     from convexity_data import AlpacaChainProvider
-    from data.alpaca_client import AlpacaClient
+    from data.alpaca_client import AlpacaClient, alpaca_timeout, with_request_timeout
     from digest import options_class_exists
     from feeds import to_equity_feed, to_option_feed
 
     api_key, secret_key = require_alpaca_credentials(config)
     equity_feed = to_equity_feed(config["data_feed"]["equity_bars"])
-    client = AlpacaClient(api_key, secret_key, paper=True)
+    client = AlpacaClient(api_key, secret_key, paper=True, timeout=alpaca_timeout(config))
     provider = AlpacaChainProvider(client, equity_feed=equity_feed,
                                    option_feed=to_option_feed("opra"))
-    trading = TradingClient(api_key, secret_key, paper=bool(config["alpaca"]["paper"]))
+    trading = with_request_timeout(TradingClient(api_key, secret_key, paper=bool(config["alpaca"]["paper"])),
+                                   alpaca_timeout(config))
     elig = config.get("eligibility", {}).get("live", {})
     adv_window = int(elig.get("adv_window_days", 20))
 

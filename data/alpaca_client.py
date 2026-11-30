@@ -9,12 +9,20 @@ Signatures verified against alpaca-py==0.43.4:
   - StockHistoricalDataClient(api_key, secret_key) → get_stock_bars(StockBarsRequest)
   - NewsClient(api_key, secret_key) → get_news(NewsRequest)
   - OptionHistoricalDataClient(api_key, secret_key) → get_option_chain(OptionChainRequest)
+
+Every alpaca-py REST client this project builds goes through :func:`with_request_timeout` (#554): alpaca-py
+0.43.4's ``RESTClient`` sends ``self._session.request(...)`` with no ``timeout``, so one stalled read could hold a
+unit until systemd's limit (DEV's L1 hung 17 min on 2026-11-30). ``tests/test_alpaca_timeout.py`` fails on a raw
+construction anywhere in the repo.
 """
 
 from __future__ import annotations
 
+import math
 from typing import Any
 
+import requests
+from alpaca.common.rest import RESTClient
 from alpaca.data.enums import Adjustment, DataFeed, OptionsFeed
 from alpaca.data.historical import StockHistoricalDataClient
 from alpaca.data.historical.news import NewsClient
@@ -22,17 +30,74 @@ from alpaca.data.historical.option import OptionHistoricalDataClient
 from alpaca.data.requests import NewsRequest, OptionChainRequest, StockBarsRequest
 from alpaca.data.timeframe import TimeFrame
 from alpaca.trading.client import TradingClient
+from requests.adapters import HTTPAdapter
+
+# (connect, read) seconds. Read is per socket read (time to the first byte, then between bytes), not the whole
+# call; a paginated chain read is one request per page. Overridden by config.json ``alpaca_http`` (#554).
+DEFAULT_CONNECT_TIMEOUT_S = 10.0
+DEFAULT_READ_TIMEOUT_S = 30.0
+
+
+def alpaca_timeout(config: dict | None) -> tuple[float, float]:
+    """The (connect, read) request timeout from ``config["alpaca_http"]``, defaulting each to the constants above.
+    A non-positive or non-finite value raises ``ValueError`` (fail-closed at startup, never an unbounded read)."""
+    http = (config or {}).get("alpaca_http") or {}
+    return _validated((http.get("connect_timeout_s", DEFAULT_CONNECT_TIMEOUT_S),
+                       http.get("read_timeout_s", DEFAULT_READ_TIMEOUT_S)))
+
+
+def _validated(timeout) -> tuple[float, float]:
+    connect, read = (float(v) for v in timeout)
+    if not all(math.isfinite(v) and v > 0 for v in (connect, read)):
+        raise ValueError(f"alpaca request timeout must be positive and finite, got {timeout!r}")
+    return connect, read
+
+
+class _DefaultTimeoutAdapter(HTTPAdapter):
+    """An ``HTTPAdapter`` that sends any request made without a ``timeout`` with this default (connect, read).
+    Retries stay at requests' default (none; a read is never re-sent): an order submit that timed out may have
+    reached the broker, so it must never be resent here."""
+
+    def __init__(self, timeout: tuple[float, float]) -> None:
+        super().__init__()
+        self.default_timeout = timeout
+
+    def send(self, request, stream=False, timeout=None, verify=True, cert=None, proxies=None):  # noqa: ANN001
+        return super().send(request, stream=stream, timeout=self.default_timeout if timeout is None else timeout,
+                            verify=verify, cert=cert, proxies=proxies)
+
+
+def with_request_timeout(client, timeout: tuple[float, float] | None = None):  # noqa: ANN001, ANN201
+    """Give an alpaca-py REST client a default (connect, read) timeout on every request, and return it (#554).
+
+    Mounts :class:`_DefaultTimeoutAdapter` on the client's ``requests.Session`` (alpaca-py 0.43.4 keeps one per
+    client at ``_session`` and sends every call through it), so a stalled read raises ``requests``'
+    ``ReadTimeout`` / ``ConnectTimeout`` through the caller's existing error handling instead of hanging. If a
+    real alpaca-py client has no ``requests.Session`` there (its internals changed), this raises ``TypeError``
+    rather than hand back an unbounded client. A test double (not a ``RESTClient``) is returned unchanged."""
+    timeout = _validated(timeout or (DEFAULT_CONNECT_TIMEOUT_S, DEFAULT_READ_TIMEOUT_S))
+    if not isinstance(client, RESTClient):
+        return client
+    session = getattr(client, "_session", None)
+    if not isinstance(session, requests.Session):
+        raise TypeError(f"{type(client).__name__} has no requests.Session at ._session (alpaca-py internals "
+                        "changed?); refusing to build an Alpaca client without a request timeout (#554)")
+    adapter = _DefaultTimeoutAdapter(timeout)
+    session.mount("https://", adapter)
+    session.mount("http://", adapter)
+    return client
 
 
 class AlpacaClient:
     """Thin read-only wrapper around alpaca-py's trading + market-data clients."""
 
-    def __init__(self, api_key: str, secret_key: str, *, paper: bool = True) -> None:
+    def __init__(self, api_key: str, secret_key: str, *, paper: bool = True,
+                 timeout: tuple[float, float] | None = None) -> None:
         self.paper = paper
-        self._trading = TradingClient(api_key, secret_key, paper=paper)
-        self._data = StockHistoricalDataClient(api_key, secret_key)
-        self._news = NewsClient(api_key, secret_key)
-        self._options = OptionHistoricalDataClient(api_key, secret_key)
+        self._trading = with_request_timeout(TradingClient(api_key, secret_key, paper=paper), timeout)
+        self._data = with_request_timeout(StockHistoricalDataClient(api_key, secret_key), timeout)
+        self._news = with_request_timeout(NewsClient(api_key, secret_key), timeout)
+        self._options = with_request_timeout(OptionHistoricalDataClient(api_key, secret_key), timeout)
 
     # ── Account / status (read-only) ──────────────────────────────────────
     def get_account(self) -> Any:
