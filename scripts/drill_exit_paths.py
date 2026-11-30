@@ -398,11 +398,11 @@ class AlpacaMarket:
     def __init__(self, config: dict, api_key: str, secret_key: str) -> None:
         from clock import LiveClock
         from convexity_data import AlpacaChainProvider
-        from data.alpaca_client import AlpacaClient
+        from data.alpaca_client import AlpacaClient, alpaca_timeout
         from feeds import to_equity_feed, to_option_feed
 
         df = config.get("data_feed", {})
-        self._client = AlpacaClient(api_key, secret_key, paper=True)
+        self._client = AlpacaClient(api_key, secret_key, paper=True, timeout=alpaca_timeout(config))
         self._provider = AlpacaChainProvider(self._client, equity_feed=to_equity_feed(df.get("equity_bars", "iex")),
                                              option_feed=to_option_feed(df.get("option_gate", "indicative")))
         self._monitor_feed = to_option_feed(df.get("option_monitor", "indicative"))

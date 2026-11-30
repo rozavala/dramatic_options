@@ -311,3 +311,17 @@ def test_l1_equity_read_does_not_retry_a_non_transport_error(l1):
     calls = install([RuntimeError("forbidden"), 1.0])
     assert orchestrator.run_once() == 1
     assert len(calls) == 1 and not reached
+
+
+def test_order_capable_constructions_take_the_config_timeout():
+    """Every Alpaca broker build, and the smoke/drill market clients, pass ``timeout=`` from config (an operator
+    edit of ``alpaca_http`` must reach every path that can place an order)."""
+    missing = []
+    for rel in _tracked_py_files():
+        tree = ast.parse((ROOT / rel).read_text(), filename=rel)
+        watched = {"AlpacaPaperBroker", "AlpacaLiveBroker"} | (
+            {"AlpacaClient"} if rel in ("scripts/smoke_order_roundtrip.py", "scripts/drill_exit_paths.py") else set())
+        missing += [f"{rel}:{n.lineno} {_callee(n)}(" for n in ast.walk(tree)
+                    if isinstance(n, ast.Call) and _callee(n) in watched
+                    and not any(k.arg == "timeout" for k in n.keywords)]
+    assert not missing, "built without the config timeout: " + ", ".join(missing)
