@@ -102,8 +102,10 @@ def test_the_mleg_submit_twin(stalled_transport, monkeypatch):
 
 def test_a_timed_out_cancel_leaves_the_outcome_unknown(stalled_transport):
     b = AlpacaPaperBroker("k", "s", dry_run=False, equity=100_000.0)
-    b.cancel_order("o1")                           # swallowed + logged, as before
-    assert b.order_status("o1") is None            # unknown → reconcile leaves the row pending
+    oid = "11111111-1111-1111-1111-111111111111"   # a real venue id: "o1" fails alpaca-py's UUID check unsent
+    b.cancel_order(oid)                            # swallowed + logged, as before
+    assert b.order_status(oid) is None             # unknown → reconcile leaves the row pending
+    assert stalled_transport == [DEFAULT, DEFAULT] and stalled_transport.methods == ["DELETE", "GET"]
 
 
 def test_config_timeout_and_validation():
