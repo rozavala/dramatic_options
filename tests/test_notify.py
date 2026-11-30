@@ -185,3 +185,115 @@ def test_a_rendered_unit_carries_the_deploys_env_name(tmp_path):
                           f"render_unit {root}/scripts/systemd/dramatic-options-l2.service"],
                          capture_output=True, text=True, check=True).stdout
     assert "Environment=DRAMATIC_ENV=PROD" in out and "__ENV_NAME__" not in out
+
+
+# --- #555: the unit-failure page keeps the failing run's newest lines -----------------------------------------
+
+
+class _Proc:
+    def __init__(self, stdout="", returncode=0):
+        self.stdout = stdout
+        self.returncode = returncode
+
+
+def _fake_systemd(monkeypatch, *, inv="abc123", scoped="", plain="", scoped_fails=False, journal_boom=False):
+    """Stub subprocess.run (no real systemctl/journalctl): returns the commands it saw."""
+    calls = []
+
+    def _run(cmd, **kw):
+        calls.append(list(cmd))
+        if cmd[0] == "systemctl":
+            return _Proc(inv + "\n" if inv is not None else "", 0 if inv is not None else 1)
+        if journal_boom:
+            raise OSError("journalctl missing")
+        if any(a.startswith("_SYSTEMD_INVOCATION_ID=") for a in cmd):
+            return _Proc("", 1) if scoped_fails else _Proc(scoped)
+        return _Proc(plain)
+
+    monkeypatch.setattr(notify.subprocess, "run", _run)
+    return calls
+
+
+def test_journal_tail_reads_only_the_failing_invocation(monkeypatch):
+    calls = _fake_systemd(monkeypatch, inv="deadbeef", scoped="run line 1\nCould not reach Alpaca\n",
+                          plain="OLD RUN LINE")
+    assert notify._journal_tail("l1.service") == "run line 1\nCould not reach Alpaca"
+    assert ["systemctl", "show", "-p", "InvocationID", "--value", "l1.service"] in calls
+    journal = [c for c in calls if c[0] == "journalctl"]
+    assert len(journal) == 1
+    assert "_SYSTEMD_INVOCATION_ID=deadbeef" in journal[0]
+    assert journal[0][journal[0].index("-n") + 1] == "40"
+
+
+@pytest.mark.parametrize("inv", ["", None])
+def test_journal_tail_falls_back_to_last_20_lines_without_an_invocation_id(monkeypatch, inv):
+    calls = _fake_systemd(monkeypatch, inv=inv, plain="fallback line")
+    assert notify._journal_tail("l1.service") == "fallback line"
+    journal = [c for c in calls if c[0] == "journalctl"]
+    assert len(journal) == 1
+    assert not any(a.startswith("_SYSTEMD_INVOCATION_ID=") for a in journal[0])
+    assert journal[0][journal[0].index("-n") + 1] == "20"
+
+
+def test_journal_tail_falls_back_when_the_scoped_call_fails(monkeypatch):
+    calls = _fake_systemd(monkeypatch, inv="deadbeef", scoped_fails=True, plain="fallback line")
+    assert notify._journal_tail("l1.service") == "fallback line"
+    assert len([c for c in calls if c[0] == "journalctl"]) == 2
+
+
+def test_journal_tail_never_raises_when_the_tools_fail(monkeypatch):
+    _fake_systemd(monkeypatch, journal_boom=True)
+    assert notify._journal_tail("l1.service") == ""
+
+    def _boom(*a, **k):
+        raise FileNotFoundError("no systemctl")
+
+    monkeypatch.setattr(notify.subprocess, "run", _boom)
+    assert notify._journal_tail("l1.service") == ""
+
+
+def test_an_over_limit_excerpt_keeps_its_last_line_and_the_header():
+    tail = "\n".join(f"line {i:03d} " + "x" * 60 for i in range(40)) + "\nCould not reach Alpaca: Read timed out"
+    assert len(tail) > 1024
+    msg = notify._failure_message("l1.service", tail)
+    assert len(msg) <= 1024
+    assert msg.startswith("l1.service entered a failed state")
+    assert "recent log:\n…\n" in msg
+    assert msg.endswith("Could not reach Alpaca: Read timed out")
+    assert "line 000" not in msg
+    # the first kept excerpt line is whole, not a cut-through fragment
+    first = msg.split("recent log:\n…\n", 1)[1].split("\n", 1)[0]
+    assert first.startswith("line ")
+
+
+def test_a_short_excerpt_is_sent_whole_with_no_marker():
+    msg = notify._failure_message("l1.service", "a\nb")
+    assert msg.endswith("recent log:\na\nb")
+    assert "…" not in msg
+
+
+def test_a_single_overlong_line_keeps_its_end():
+    msg = notify._failure_message("l1.service", "y" * 3000 + "THE-END")
+    assert len(msg) <= 1024 and msg.endswith("THE-END") and "…" in msg
+
+
+def test_the_failure_page_posts_the_last_line_when_the_log_overflows(monkeypatch):
+    captured = _capture_title(monkeypatch)
+    noisy = "\n".join(f"old {i} " + "z" * 50 for i in range(60)) + "\nFATAL: Could not reach Alpaca"
+    _fake_systemd(monkeypatch, inv="abc", scoped=noisy)
+    monkeypatch.setattr(notify, "_load_env", lambda: None)
+    assert notify.main(["--systemd-failure", "l1.service"]) == 0
+    body = captured["data"]["message"]
+    assert len(body) <= 1024
+    assert body.endswith("FATAL: Could not reach Alpaca")
+    assert body.startswith("l1.service entered a failed state")
+    assert captured["data"]["priority"] == 1
+
+
+def test_the_page_still_sends_when_journalctl_fails(monkeypatch):
+    captured = _capture_title(monkeypatch)
+    _fake_systemd(monkeypatch, journal_boom=True)
+    monkeypatch.setattr(notify, "_load_env", lambda: None)
+    assert notify.main(["--systemd-failure", "l1.service"]) == 0
+    assert captured["data"]["title"].endswith("UNIT FAILED: l1.service")
+    assert captured["data"]["message"] == "l1.service entered a failed state on the forward loop host."
