@@ -1,9 +1,10 @@
 """#554 review — a submit that times out (or is refused as a duplicate client_order_id) may still be live at the venue.
 
-The broker never resends it: it asks the venue by client_order_id. Found → journalled and reconciled as usual. Not
-there → nothing was placed, a retryable error (not a veto; a carry retries). The lookup fails too → OUTCOME UNKNOWN:
-journalled pending under the client_order_id, paged priority 1, never placed again while unknown, and resolved by that
-id on the next tick.
+The broker never resends it: it asks the venue by client_order_id. Found live/filled and matching → journalled and
+reconciled as usual (unless the journal already holds that venue id). Found ENDED → never adopted (the refusal as it
+came). Not there (404), the lookup fails, or a mismatch → OUTCOME UNKNOWN: journalled pending under the
+client_order_id, paged priority 1, never placed again while unknown; a later tick's lookup decides (found → adopted;
+still absent once the submit is past ``carry.NOT_FOUND_GRACE`` → ended, nothing filled).
 
 No network: ``HttpVenue`` replaces requests' transport (``HTTPAdapter.send``) with an in-memory Alpaca that holds
 orders, answers the endpoints the broker uses, and injects faults: ``drop`` (the request never arrives, then a read
@@ -39,7 +40,11 @@ class HttpVenue:
     def __init__(self):
         self.orders: dict[str, dict] = {}          # venue id → order JSON
         self.log: list[tuple[str, str]] = []       # (method, path) of every request that REACHED the venue
-        self.faults: list[tuple[str, str, str]] = []   # (method, path substring, "drop" | "lost_reply" | "504")
+        # (method, path substring, kind): "drop" (never arrives), "lost_reply" (processed, reply lost), "late" (in
+        # flight at the venue when the read times out; processed only at land()), "504" (gateway: not processed),
+        # "chunked" (processed, the body breaks), "garbage" (processed, a 200 with an unparseable body)
+        self.faults: list[tuple[str, str, str]] = []
+        self.in_flight: list = []
 
     def fault(self, method, path, kind):
         self.faults.append((method, path, kind))
@@ -63,13 +68,32 @@ class HttpVenue:
         kind = self._take(request.method, u.path)
         if kind == "drop":
             raise requests.exceptions.ReadTimeout("Read timed out. (read timeout=30.0)", request=request)
+        if kind == "late":
+            self.in_flight.append((request.method, u.path, parse_qs(u.query), request.body))
+            raise requests.exceptions.ReadTimeout("Read timed out. (read timeout=30.0)", request=request)
         self.log.append((request.method, u.path))
         if kind == "504":
             return _resp(request, 504, {})
         status, body = self._handle(request.method, u.path, parse_qs(u.query), request.body)
         if kind == "lost_reply":
             raise requests.exceptions.ReadTimeout("Read timed out. (read timeout=30.0)", request=request)
+        if kind == "chunked":
+            raise requests.exceptions.ChunkedEncodingError("Connection broken: IncompleteRead", request=request)
+        if kind == "garbage":
+            r = _resp(request, 200, None)
+            r._content = b'{"id": '
+            return r
         return _resp(request, status, body)
+
+    def land(self):
+        """The in-flight requests finally reach the venue's order book."""
+        for method, path, query, raw in self.in_flight:
+            self.log.append((method, path))
+            self._handle(method, path, query, raw)
+        self.in_flight = []
+
+    def live(self):
+        return [o for o in self.orders.values() if o["status"] in ("accepted", "new", "partially_filled")]
 
     def _handle(self, method, path, query, raw):
         if method == "POST" and path == "/v2/orders":
@@ -78,7 +102,8 @@ class HttpVenue:
                 return 422, DUP
             mleg = body.get("order_class") == "mleg"
             oid = str(uuid.uuid4())
-            self.orders[oid] = {
+            legs = [_leg(oid, leg) for leg in body.get("legs") or []] or None
+            self.orders[oid] = {"legs": legs,
                 "id": oid, "client_order_id": body["client_order_id"], "created_at": "2026-11-30T20:45:00Z",
                 "updated_at": "2026-11-30T20:45:00Z", "submitted_at": "2026-11-30T20:45:00Z",
                 "symbol": None if mleg else body["symbol"], "asset_class": None if mleg else "us_option",
@@ -104,6 +129,14 @@ class HttpVenue:
         raise AssertionError(f"unexpected {method} {path}")
 
 
+def _leg(parent, leg):
+    return {"id": str(uuid.uuid4()), "client_order_id": f"{parent}-leg", "created_at": "2026-11-30T20:45:00Z",
+            "updated_at": "2026-11-30T20:45:00Z", "submitted_at": "2026-11-30T20:45:00Z", "symbol": leg["symbol"],
+            "asset_class": "us_option", "qty": "1", "filled_qty": "0", "order_type": "limit", "type": "limit",
+            "side": leg["side"], "time_in_force": "day", "status": "accepted", "extended_hours": False,
+            "order_class": "mleg", "asset_id": "22222222-2222-2222-2222-222222222222", "ratio_qty": "1"}
+
+
 def _resp(request, status, body):
     r = requests.Response()
     r.status_code, r.request, r.url = status, request, request.url
@@ -123,7 +156,7 @@ def venue(monkeypatch):
                         v.send(request, timeout))
     monkeypatch.setattr(rest.time, "sleep", lambda s: None)       # alpaca-py's 504 retry wait
     v.pages = []
-    monkeypatch.setattr(notify, "send", lambda *a, **k: v.pages.append((a, k)))
+    monkeypatch.setattr(notify, "send", lambda *a, **k: v.pages.append((a, k)) or True)
     monkeypatch.delenv("KILL", raising=False)
     monkeypatch.setattr(risk, "KILL_FILE", Path("/nonexistent/KILL"))
     return v
@@ -175,14 +208,24 @@ def test_a_found_order_that_ended_unfilled_is_a_definite_failure(venue):
     assert _buy(b).unknown
     venue.set(COID, status="rejected")
     fill = _buy(b)                                  # the next tick's resend is refused as a duplicate → looked up
-    assert not fill.filled and not fill.retryable and "rejected" in fill.note
+    assert not fill.filled and not fill.unknown and "rejected" in fill.note and not fill.ended_with_fills
 
 
-def test_a_request_that_never_arrived_is_retryable_not_a_failure(venue):
+def test_a_404_right_after_a_timeout_is_outcome_unknown_not_not_placed(venue):
+    """Delta review A: a 404 the instant a read times out is no proof — a slow venue may still place it."""
+    venue.fault("POST", "/v2/orders", "late")
+    fill = _buy(_broker())
+    assert fill.filled and fill.pending and fill.unknown and fill.order_id == COID
+    assert venue.pages[-1][0][0] == "ORDER OUTCOME UNKNOWN" and venue.pages[-1][1] == {"priority": 1}
+    venue.land()                                    # … and it does land
+    assert _broker().order_status(COID)["state"] == "accepted"     # the next tick's lookup adopts it
+
+
+def test_a_request_that_never_arrived_is_also_unknown(venue):
     venue.fault("POST", "/v2/orders", "drop")
     fill = _buy(_broker())
-    assert not fill.filled and fill.retryable and not fill.unknown
-    assert venue.orders == {} and _methods(venue) == ["GET /orders:by_client_order_id"]
+    assert fill.unknown and fill.pending and venue.orders == {}
+    assert _methods(venue) == ["GET /orders:by_client_order_id"]
 
 
 def test_lookup_failure_is_outcome_unknown_pending_under_the_client_order_id(venue):
@@ -213,8 +256,81 @@ def test_a_504_resend_refused_as_duplicate_is_found_not_failed(venue):
 def test_an_unrelated_refusal_is_still_a_plain_failure(venue):
     venue._handle = lambda *a: (403, {"code": 40310000, "message": "insufficient options buying power"})
     fill = _buy(_broker())
-    assert not fill.filled and not fill.retryable and not fill.unknown and "FAILED" in fill.note
-    assert _methods(venue) == ["POST /orders"]      # no lookup for a definite refusal
+    assert not fill.filled and not fill.unknown and "FAILED" in fill.note
+    assert _methods(venue) == ["POST /orders"]      # a definite 4xx refusal: no lookup
+
+
+@pytest.mark.parametrize("kind, n", [("504", 4), ("chunked", 1), ("garbage", 1)])
+def test_anything_but_a_definite_refusal_is_looked_up(venue, kind, n):
+    """A persisting 504 (alpaca-py's retries exhausted), a broken body, an unparseable 200: it may have been placed."""
+    for _ in range(n):
+        venue.fault("POST", "/v2/orders", kind)
+    fill = _buy(_broker())
+    assert _methods(venue)[-1] == "GET /orders:by_client_order_id"
+    if kind == "504":                               # the gateway never passed it on: unknown, journalled pending
+        assert fill.unknown and fill.pending
+    else:                                           # processed: found and adopted
+        assert fill.pending and not fill.unknown and fill.order_id == venue.by_coid(COID)["id"]
+
+
+def test_a_request_that_cannot_be_built_is_a_plain_failure_without_lookup(venue, monkeypatch):
+    import alpaca.trading.requests as areq
+
+    def refuse(**kw):
+        raise ValueError("bad request")             # building it fails before anything is sent
+
+    monkeypatch.setattr(areq, "LimitOrderRequest", refuse)
+    fill = _buy(_broker())
+    assert not fill.filled and not fill.unknown and venue.log == []
+
+
+def test_duplicate_detection_is_the_parsed_4xx_message_only():
+    from alpaca.common.exceptions import APIError
+
+    import broker as bm
+
+    def api(status, body):
+        resp = requests.Response()
+        resp.status_code = status
+        return APIError(json.dumps(body), requests.exceptions.HTTPError(response=resp))
+
+    assert bm._duplicate_client_order_id(api(422, DUP))
+    assert not bm._duplicate_client_order_id(api(500, DUP))                                   # not a 4xx
+    assert not bm._duplicate_client_order_id(api(422, {"code": 1, "message": "client_order_id is too long"}))
+    assert not bm._duplicate_client_order_id(api(422, {"code": 1, "message": "x", "detail": DUP["message"]}))
+    assert not bm._duplicate_client_order_id(ValueError("client_order_id must be unique"))   # not an APIError
+    assert bm._definite_refusal(api(403, {"code": 1, "message": "forbidden"}))
+    assert not bm._definite_refusal(api(422, DUP)) and not bm._definite_refusal(api(504, {}))
+
+
+def test_a_found_order_that_does_not_match_is_never_adopted_and_paged(venue):
+    venue.fault("POST", "/v2/orders", "lost_reply")
+    orig = venue._handle
+
+    def handle(method, path, query, raw):
+        st, body = orig(method, path, query, raw)
+        if method == "POST":
+            body["qty"] = "7"                       # the venue holds a different quantity under this id
+        return st, body
+
+    venue._handle = handle
+    fill = _buy(_broker())
+    assert not fill.filled and not fill.unknown and "does not match" in fill.note
+    assert venue.pages[-1][0][0] == "ORDER MISMATCH UNDER CLIENT_ORDER_ID" and venue.pages[-1][1] == {"priority": 1}
+
+
+def test_a_found_order_in_an_unrecognised_state_is_unknown(venue):
+    venue.fault("POST", "/v2/orders", "lost_reply")
+    orig = venue._handle
+    def handle(method, path, query, raw):
+        st, body = orig(method, path, query, raw)
+        if method == "POST":
+            body["status"] = "pending_review"        # a state this code does not know
+        return st, body
+
+    venue._handle = handle
+    fill = _buy(_broker())
+    assert fill.unknown
 
 
 def test_the_mleg_twin(venue):
@@ -222,12 +338,28 @@ def test_the_mleg_twin(venue):
     coid = "do-open-UUUU270716C00030000-2026-11-30"
     fill = _broker().submit_spread(long_symbol="UUUU270716C00030000", short_symbol="UUUU270716C00050000", qty=1,
                                    action="open", limit_price=1.0, client_order_id=coid)
-    assert fill.filled and fill.pending and fill.order_id == venue.by_coid(coid)["id"]
+    assert fill.filled and fill.pending and fill.order_id == venue.by_coid(coid)["id"] and not fill.unknown
     venue.fault("POST", "/v2/orders", "drop")
     coid2 = "do-close-UUUU270716C00030000-2026-11-30"
     again = _broker().submit_spread(long_symbol="UUUU270716C00030000", short_symbol="UUUU270716C00050000", qty=1,
                                     action="close", limit_price=1.0, client_order_id=coid2)
-    assert not again.filled and again.retryable
+    assert again.unknown and again.order_id == coid2
+
+
+def test_the_mleg_legs_are_compared(venue):
+    venue.fault("POST", "/v2/orders", "lost_reply")
+    orig = venue._handle
+
+    def handle(method, path, query, raw):
+        st, body = orig(method, path, query, raw)
+        if method == "POST":
+            body["legs"][1]["symbol"] = "UUUU270716C00060000"     # a different short leg under this id
+        return st, body
+
+    venue._handle = handle
+    fill = _broker().submit_spread(long_symbol="UUUU270716C00030000", short_symbol="UUUU270716C00050000", qty=1,
+                                   action="open", limit_price=1.0, client_order_id="do-open-UUUU-x")
+    assert not fill.filled and not fill.unknown and "does not match" in fill.note
 
 
 def test_order_status_and_cancel_accept_a_client_order_id(venue):
@@ -282,11 +414,17 @@ def _posts(v):
     return sum(1 for m, p in v.log if m == "POST")
 
 
-def test_l1_entry_never_arrived_is_an_error_not_a_veto(venue, convexity_db):
-    venue.fault("POST", "/v2/orders", "drop")
-    res = _l1(convexity_db, _broker())
-    assert res.errors == 1 and res.vetoed == 0 and res.opened == 0
-    assert _last_decision(convexity_db) == "error" and _rows(convexity_db) == []
+def test_l1_entry_late_landing_is_journalled_and_adopted(venue, convexity_db):
+    """Delta review A2: on 03f501a this left a live buy at the venue with only an `error` row."""
+    b = _broker()
+    venue.fault("POST", "/v2/orders", "late")
+    assert _l1(convexity_db, b).opened == 1
+    (row,) = _rows(convexity_db)
+    assert row["status"] == "pending" and row["order_id"].startswith("do-open-FCX")
+    venue.land()
+    venue.set(row["order_id"], status="filled", filled_qty="1", filled_avg_price="1.0")
+    _tick(convexity_db, b, "2026-01-02T15:55:00-05:00")
+    assert _rows(convexity_db)[0]["status"] == "open" and len(venue.orders) == 1
 
 
 def test_l1_entry_outcome_unknown_is_journalled_and_reconciled_by_client_order_id(venue, convexity_db):
@@ -302,14 +440,45 @@ def test_l1_entry_outcome_unknown_is_journalled_and_reconciled_by_client_order_i
     assert _rows(convexity_db)[0]["status"] == "open" and _posts(venue) == 1
 
 
-def test_l1_entry_unknown_that_never_arrived_ends_at_the_next_reconcile(venue, convexity_db):
+def test_l1_entry_unknown_that_never_arrived_ends_only_after_the_grace(venue, convexity_db):
     b = _broker()
     venue.fault("POST", "/v2/orders", "drop")
     venue.fault("GET", "/v2/orders:by_client_order_id", "drop")
     assert _l1(convexity_db, b).opened == 1 and venue.orders == {}
+    _tick(convexity_db, b, "2026-01-02T15:48:00-05:00")      # 3 min after the submit: a slow venue may yet place it
+    assert _rows(convexity_db)[0]["status"] == "pending"
     _tick(convexity_db, b, "2026-01-02T15:55:00-05:00")
     (row,) = _rows(convexity_db)
     assert row["status"] == "cancelled" and row["exit_reason"] == "order_not_found"
+
+
+def test_an_unknown_row_is_re_paged_once_per_et_day(venue, convexity_db):
+    b = _broker()
+    venue.fault("POST", "/v2/orders", "drop")
+    venue.fault("GET", "/v2/orders:by_client_order_id", "drop")
+    _l1(convexity_db, b)
+    n0 = len(venue.pages)
+    for hhmm in ("10:00", "10:30", "11:00"):                 # unreadable every tick of Monday
+        venue.fault("GET", "/v2/orders:by_client_order_id", "drop")
+        _tick(convexity_db, b, f"2026-01-05T{hhmm}:05-05:00", market_open=False, entries_ok=False)
+    venue.fault("GET", "/v2/orders:by_client_order_id", "drop")
+    _tick(convexity_db, b, "2026-01-06T10:00:05-05:00", market_open=False, entries_ok=False)
+    titles = [p[0][0] for p in venue.pages[n0:]]
+    assert titles == ["ORDER OUTCOME UNKNOWN", "ORDER OUTCOME UNKNOWN"]   # Monday once, Tuesday once
+
+
+def test_not_found_never_ends_a_row_placed_on_the_other_venue(venue, convexity_db):
+    b = _broker()                                             # the paper venue
+    venue.fault("POST", "/v2/orders", "drop")
+    venue.fault("GET", "/v2/orders:by_client_order_id", "drop")
+    _l1(convexity_db, b)
+    rid = convexity_db.execute("INSERT INTO runs (started_at, mode) VALUES ('2026-01-02T20:45:00+00:00', 'LIVE')"
+                               ).lastrowid
+    convexity_db.execute("UPDATE convexity_positions SET run_id = ?", (rid,))
+    convexity_db.commit()
+    _tick(convexity_db, b, "2026-01-02T16:30:00-05:00", market_open=False, entries_ok=False)
+    assert _rows(convexity_db)[0]["status"] == "pending"
+    assert any(p[0][0] == "ORDER ON ANOTHER VENUE" for p in venue.pages)
 
 
 def _carried(conn, b, venue):
@@ -337,15 +506,34 @@ def test_carry_attempt_lost_reply_is_journalled_not_vetoed(venue, convexity_db):
     assert _posts(venue) == posts                    # this step's order is working: nothing new placed
 
 
-def test_carry_attempt_never_arrived_retries_next_tick(venue, convexity_db):
+def test_carry_attempt_never_arrived_is_retried_after_the_next_lookup(venue, convexity_db):
     b = _broker()
     intent = _carried(convexity_db, b, venue)
     venue.fault("POST", "/v2/orders", "drop")
     _tick(convexity_db, b, "2026-01-05T13:00:05-05:00")
     assert next(r for r in _rows(convexity_db) if r["id"] == intent["id"])["status"] == "carried"
-    assert _last_decision(convexity_db) == "error"
-    _tick(convexity_db, b, "2026-01-05T13:30:05-05:00")
-    assert len([o for o in venue.orders.values() if o["status"] == "accepted"]) == 1
+    assert [r["order_id"][:6] for r in _rows(convexity_db) if r["status"] == "pending"] == ["do-ope"]
+    _tick(convexity_db, b, "2026-01-05T13:30:05-05:00")      # not found 30 min on → ended; the carry places again
+    assert len(venue.live()) == 1
+    live_rows = [r for r in _rows(convexity_db) if r["status"] == "pending"]
+    assert len(live_rows) == 1
+
+
+def test_carry_late_landing_never_leaves_two_live_orders(venue, convexity_db):
+    """Delta review A3: on 03f501a the carry placed its next step under a new coid → two live buys, one row."""
+    b = _broker()
+    _carried(convexity_db, b, venue)
+    venue.fault("POST", "/v2/orders", "drop")
+    _tick(convexity_db, b, "2026-01-05T12:00:05-05:00")
+    venue.fault("POST", "/v2/orders", "late")
+    _tick(convexity_db, b, "2026-01-05T12:30:05-05:00")
+    venue.land()
+    _tick(convexity_db, b, "2026-01-05T13:00:05-05:00")
+    live = venue.live()
+    rows = [r for r in _rows(convexity_db) if r["status"] == "pending"]
+    assert len(live) == 1 and len(rows) == 1
+    ref = rows[0]["order_id"]
+    assert ref in (live[0]["id"], live[0]["client_order_id"])
 
 
 def test_carry_attempt_unknown_keeps_the_intent_and_never_places_again_while_unknown(venue, convexity_db):
@@ -389,3 +577,88 @@ def test_kill_settles_an_unknown_entry_the_venue_never_received(venue, convexity
     assert orchestrator.run_once() == 0
     after = _rows(convexity_db)[0]
     assert after["status"] == "cancelled" and after["exit_reason"] == "kill_cancelled" and venue.orders == {}
+
+
+# ── B: a duplicate refusal never adopts an order this journal already settled ───────────────────────────────
+
+C = "AG270716P00009000"
+MCFG = {"convexity_exits": {"profit_take_multiple": 2.0, "time_stop_dte": 21, "min_close_bid": 0.05}}
+
+
+def _open_position(conn, contracts=10):
+    import state
+
+    return state.record_convexity_position(
+        conn, run_id=None, opened_at="2026-11-02T20:45:00+00:00", theme="silver", symbol="AG", direction="bearish",
+        structure_kind="P", contract_symbol=C, expiry="2027-07-16", strike=9.0, dte=250, moneyness=0.2,
+        contracts=contracts, entry_premium_per_contract=20.0, total_premium=20.0 * contracts, status="open",
+        order_id="11111111-1111-1111-1111-111111111111", rationale={})
+
+
+def _mon(conn, b, et):
+    import monitor
+    from convexity_data import StaticQuoteProvider
+
+    qp = StaticQuoteProvider({C: 0.50}, {C: 0.50})      # 0.50 vs entry 0.20 → the 2x profit-take fires
+    return monitor.monitor_positions(conn=conn, clock=_clock(et), quote_provider=qp, config=MCFG, broker=b,
+                                     dry_run=False)
+
+
+def test_B_a_part_filled_then_cancelled_close_is_never_rebooked(venue, convexity_db):
+    """Delta review B (the reviewer's repro through the monitor). On 03f501a the duplicate refusal of the same-day
+    re-fire was looked up and the old, ended order adopted: 4 sold contracts booked 3x and the row closed while the
+    venue still held 6. It must end as on main: 4 booked once, the row open with 6, CLOSE REFUSED."""
+    conn, b = convexity_db, _broker()
+    pid = _open_position(conn)
+    _mon(conn, b, "2026-11-30T10:00:05-05:00")                   # sell 10 @ 0.50 → resting
+    (o1,) = venue.orders.values()
+    o1.update(status="canceled", filled_qty="4", filled_avg_price="0.5")   # 4 fill, then the order is cancelled
+    for hhmm in ("10:30", "11:00", "11:30"):
+        _mon(conn, b, f"2026-11-30T{hhmm}:05-05:00")
+    r = conn.execute("SELECT status, contracts, rationale FROM convexity_positions WHERE id = ?", (pid,)).fetchone()
+    parts = json.loads(r["rationale"]).get("partial_closes", [])
+    assert r["status"] == "open" and r["contracts"] == 6
+    assert [p["qty"] for p in parts] == [4] and len(venue.orders) == 1
+    assert any(p[0][0] == "CLOSE REFUSED" for p in venue.pages)
+
+
+def test_an_adopted_order_the_journal_already_holds_is_refused(venue, convexity_db):
+    """A live order found by client_order_id whose venue id a journal row already references is never booked again."""
+    import broker as bm
+
+    b = _broker()
+    first = _buy(b)                                              # resting at the venue
+    _open_position(convexity_db)
+    convexity_db.execute("UPDATE convexity_positions SET order_id = ?", (first.order_id,))
+    convexity_db.commit()
+    again = _buy(b)                                              # a re-fire: refused as a duplicate → looked up
+    assert again.filled and again.found_order_id == first.order_id
+    guarded = bm.guard_found_order(convexity_db, again, what=C)
+    assert not guarded.filled and "already in this journal" in guarded.note
+
+
+def test_an_ended_order_with_fills_the_journal_lacks_is_paged(venue, convexity_db):
+    import broker as bm
+
+    venue.fault("POST", "/v2/orders", "lost_reply")
+    orig = venue._handle
+
+    def handle(method, path, query, raw):
+        st, body = orig(method, path, query, raw)
+        if method == "POST":
+            body.update(status="canceled", filled_qty="1", filled_avg_price="0.9")
+        return st, body
+
+    venue._handle = handle
+    fill = bm.guard_found_order(convexity_db, _buy(_broker()), what=C)
+    assert not fill.filled and not fill.unknown
+    assert venue.pages[-1][0][0] == "ORDER ENDED WITH FILLS NOT IN THE JOURNAL" and venue.pages[-1][1] == {"priority": 1}
+
+
+def test_the_smoke_and_drill_scripts_treat_not_found_as_terminal():
+    """A submit of unknown outcome is referenced by its client_order_id; `not_found` ends it in the operator scripts."""
+    root = Path(__file__).resolve().parents[1]
+    smoke = (root / "scripts" / "smoke_order_roundtrip.py").read_text()
+    drill = (root / "scripts" / "drill_exit_paths.py").read_text()
+    assert smoke.count('("canceled", "cancelled", "expired", "rejected", "not_found")') == 2
+    assert 'TERMINAL = ("filled", "canceled", "cancelled", "expired", "rejected", "not_found")' in drill

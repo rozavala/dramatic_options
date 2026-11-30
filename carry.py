@@ -33,8 +33,24 @@ log = logging.getLogger(__name__)
 _ET = ZoneInfo("America/New_York")
 CONTRACT_MULTIPLIER = 100
 _WORKING = ("new", "accepted", "pending_new", "partially_filled", "pending_cancel", "pending_replace")
-# "not_found": a submit of unknown outcome (#554 review) the venue never received — ended, nothing filled
-_TERMINAL = ("canceled", "cancelled", "expired", "rejected", "not_found")
+_TERMINAL = ("canceled", "cancelled", "expired", "rejected")
+# #554 review: a row journalled for a submit of unknown outcome reads "not_found" while the venue has no order under its
+# client_order_id. That ends it (nothing filled) only once the submit is this old: a slow venue may still place an
+# order it has not answered (an L1 overrunning into the 16:00 L2 must not drop its own just-sent order).
+NOT_FOUND_GRACE = timedelta(minutes=5)
+
+
+def not_found_is_final(pos, now: datetime) -> bool:
+    """True when a ``not_found`` read on ``pos`` may end it: its submit (``rationale.unknown_submit.at``, else the
+    row's ``opened_at``) is at least ``NOT_FOUND_GRACE`` old. An unreadable time is never final (fail-closed)."""
+    at = (rationale(pos).get("unknown_submit") or {}).get("at") or pos["opened_at"]
+    try:
+        t = datetime.fromisoformat(str(at))
+        t = t if t.tzinfo else t.replace(tzinfo=UTC)
+        n = now if now.tzinfo else now.replace(tzinfo=UTC)
+        return n - t >= NOT_FOUND_GRACE
+    except (TypeError, ValueError):
+        return False
 
 
 def settings(config: dict) -> dict | None:
@@ -115,10 +131,13 @@ def live_attempt(conn, pos) -> bool:
     return row is not None and row["status"] == "carried"
 
 
-def cancel_and_settle(broker, order_id: str) -> dict | None:
+def cancel_and_settle(broker, order_id: str, *, pos=None, now: datetime | None = None) -> dict | None:
     """Cancel, then READ the order: ``{"state": "filled", …}`` if it filled (fully, or partly before the cancel),
     ``{"state": "canceled"}`` once it is gone with nothing filled, or None when the outcome isn't known yet
-    (pending_cancel / unreadable). The caller must not drop a row or submit a new order on None."""
+    (pending_cancel / unreadable). The caller must not drop a row or submit a new order on None.
+
+    A ``not_found`` read (a submit of unknown outcome the venue has no order for, #554 review) counts as gone only
+    when ``pos``/``now`` show the submit is past ``NOT_FOUND_GRACE``; otherwise it is None (not known yet)."""
     if hasattr(broker, "cancel_order"):
         broker.cancel_order(order_id)
     info = broker.order_status(order_id) if hasattr(broker, "order_status") else None
@@ -129,6 +148,8 @@ def cancel_and_settle(broker, order_id: str) -> dict | None:
         return info
     if st in _TERMINAL:
         return settle_terminal(info)
+    if st == "not_found" and pos is not None and now is not None and not_found_is_final(pos, now):
+        return {"state": "canceled"}
     return None
 
 
@@ -206,7 +227,8 @@ def work_carried(conn, *, config: dict, clock, provider, broker, run_id, chain_c
         if now >= until or win.get("killed"):   # past its cancel time, or killed under KILL (#391): wind it down
             filled = False
             for a in working:
-                info = cancel_and_settle(broker, a["order_id"]) if a["order_id"] else {"state": "canceled"}
+                info = (cancel_and_settle(broker, a["order_id"], pos=a, now=now) if a["order_id"]
+                        else {"state": "canceled"})
                 if info is None:
                     filled = None   # outcome unknown: keep everything, retry on the next tick
                     break
@@ -231,7 +253,8 @@ def work_carried(conn, *, config: dict, clock, provider, broker, run_id, chain_c
             cur = working[-1]
             if int((rationale(cur).get("carry") or {}).get("step", 0)) >= k:
                 continue                                    # this step's order is working
-            info = cancel_and_settle(broker, cur["order_id"]) if cur["order_id"] else {"state": "canceled"}
+            info = (cancel_and_settle(broker, cur["order_id"], pos=cur, now=now) if cur["order_id"]
+                    else {"state": "canceled"})
             if info is None:
                 continue                                    # can't confirm it's gone: never risk a second order
             if info["state"] == "filled":
@@ -274,7 +297,8 @@ def _wind_down(conn, broker, clock) -> None:
         for a in _attempts(conn, intent):
             if a["status"] != "pending":
                 continue
-            info = cancel_and_settle(broker, a["order_id"]) if a["order_id"] else {"state": "canceled"}
+            info = (cancel_and_settle(broker, a["order_id"], pos=a, now=clock.now()) if a["order_id"]
+                    else {"state": "canceled"})
             if info is None:
                 unsure = True
             elif info["state"] == "filled":

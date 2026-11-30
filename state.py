@@ -282,6 +282,36 @@ def pending_convexity_positions(conn: sqlite3.Connection) -> list[sqlite3.Row]:
     ).fetchall()
 
 
+def order_id_referenced(conn: sqlite3.Connection, order_id: str) -> bool:
+    """#554 review: True when any journal row already references this venue order id — as its entry or close order,
+    a partial close, or a carry intent's L1 order (the rationale JSON). An adopted lookup must never book it twice."""
+    if not order_id:
+        return False
+    row = conn.execute(
+        "SELECT 1 FROM convexity_positions WHERE order_id = ? OR close_order_id = ? OR rationale LIKE ? LIMIT 1",
+        (order_id, order_id, f'%"{order_id}"%'),
+    ).fetchone()
+    return row is not None
+
+
+def note_unknown_submit(conn: sqlite3.Connection, position_id: int, *, ref: str, at: str) -> None:
+    """#554 review: stamp ``rationale.unknown_submit = {ref, at}`` on a row journalled for a submit of unknown outcome
+    (``ref`` = its client_order_id, ``at`` = when it was sent), so a later "not found" is only believed once the
+    submit is old enough (``carry.not_found_is_final``). Atomic."""
+    import json
+
+    with conn:
+        row = conn.execute("SELECT rationale FROM convexity_positions WHERE id = ?", (position_id,)).fetchone()
+        try:
+            rat = json.loads(row["rationale"]) if row and row["rationale"] else {}
+        except (TypeError, ValueError):
+            rat = {}
+        rat = rat if isinstance(rat, dict) else {"rationale": rat}
+        rat["unknown_submit"] = {"ref": ref, "at": at}
+        conn.execute("UPDATE convexity_positions SET rationale = ? WHERE id = ?",
+                     (json.dumps(rat, default=str), position_id))
+
+
 def mark_convexity_position(
     conn: sqlite3.Connection, position_id: int, *, mark: float, as_of: str
 ) -> None:

@@ -91,7 +91,7 @@ def run_roundtrip(broker, *, contract_symbol: str, buy_limit: float, sell_limit:
                 px = float(info.get("filled_avg_price") or 0.0)
                 log(f"{side} FILLED @ {px:.2f}")
                 return px
-            if st in ("canceled", "cancelled", "expired", "rejected"):
+            if st in ("canceled", "cancelled", "expired", "rejected", "not_found"):
                 log(f"{side} terminal without fill: {st}")
                 return None
             time.sleep(sleep_s)
@@ -162,7 +162,7 @@ def run_vertical_roundtrip(broker, *, long_symbol: str, short_symbol: str, debit
                 raw = info.get("filled_avg_price")
                 log(f"{side} FILLED — venue filled_avg_price as reported: {raw!r} (record its SIGN)")
                 return abs(float(raw or 0.0))
-            if st in ("canceled", "cancelled", "expired", "rejected"):
+            if st in ("canceled", "cancelled", "expired", "rejected", "not_found"):
                 log(f"{side} terminal without fill: {st}")
                 return None
             time.sleep(sleep_s)

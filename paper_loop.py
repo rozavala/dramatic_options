@@ -19,7 +19,7 @@ from dataclasses import dataclass, field
 
 import clusters
 import state
-from broker import Broker, make_client_order_id
+from broker import Broker, guard_found_order, make_client_order_id
 from clock import Clock
 from convexity_data import ChainProvider
 from convexity_gate import is_cheap_convexity, realized_vol
@@ -607,17 +607,7 @@ def _process_theme(
             contract_symbol=structure.contract.symbol, qty=sizing.contracts, side="buy",
             limit_price=entry_px, client_order_id=coid,
         )
-    if not fill.filled and getattr(fill, "retryable", False):
-        # #554 review: the submit was lost in transit and the venue confirms it holds no such order — nothing was
-        # placed. An error (a carry retries it next tick), never a veto.
-        result.errors += 1
-        state.record_convexity_eval(
-            conn, run_id=run_id, as_of=as_of_iso, theme=theme.name, symbol=theme.symbol,
-            direction=theme.direction, eligible=True, gate_cheap=True,
-            iv_rv=verdict.iv_rv_ratio, otm_skew=verdict.otm_skew_volpts,
-            decision="error", proposal_id=theme.proposal_id, reasons=[f"submit: {fill.note}"], selection=selection,
-        )
-        return
+    fill = guard_found_order(conn, fill, what=structure.contract.symbol)   # #554 review
     if not fill.filled:
         result.vetoed += 1
         state.record_convexity_eval(
@@ -672,6 +662,8 @@ def _process_theme(
         short_contract_symbol=(vert.short.symbol if vert is not None else None),
         short_strike=(vert.short.strike if vert is not None else None),
     )
+    if getattr(fill, "unknown", False):   # #554 review: journalled under its client_order_id; dated for the grace
+        state.note_unknown_submit(conn, pos_id, ref=str(fill.order_id), at=as_of_iso)
     # Link the council proposal to the position it became (T2 forward-scoring substrate).
     if theme.proposal_id is not None:
         state.link_proposal_position(conn, theme.proposal_id, pos_id)

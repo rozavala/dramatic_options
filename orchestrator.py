@@ -838,7 +838,8 @@ def _cancel_resting_entries_on_kill(cli_live: bool, demo: bool) -> int:
                         wrong_venue.append(pos)
                         unsure.add(carry.attempt_of(pos))
                         continue
-                    info = carry.cancel_and_settle(broker, pos["order_id"]) if pos["order_id"] else None
+                    info = (carry.cancel_and_settle(broker, pos["order_id"], pos=pos, now=datetime.now(UTC))
+                            if pos["order_id"] else None)
                     if info is None:
                         unsure.add(carry.attempt_of(pos))
                         log.warning("KILL: could not confirm the cancel of #%d %s — retried on the next tick",
