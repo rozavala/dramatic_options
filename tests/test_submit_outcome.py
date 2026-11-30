@@ -368,3 +368,24 @@ def test_carry_attempt_unknown_keeps_the_intent_and_never_places_again_while_unk
     _tick(convexity_db, b, "2026-01-05T14:00:05-05:00")
     assert next(r for r in _rows(convexity_db) if r["id"] == att[0]["id"])["status"] == "open"
     assert _posts(venue) == posts
+
+
+def test_kill_settles_an_unknown_entry_the_venue_never_received(venue, convexity_db, monkeypatch):
+    """KILL-time cancel of a pending row journalled under a client_order_id the venue never got: `not_found` is an
+    end with nothing filled (carry.cancel_and_settle), so the row is cancelled — not 'unconfirmed' every tick."""
+    import orchestrator
+    import state
+
+    b = _broker()
+    venue.fault("POST", "/v2/orders", "drop")
+    venue.fault("GET", "/v2/orders:by_client_order_id", "drop")
+    assert _l1(convexity_db, b).opened == 1
+    (row,) = _rows(convexity_db)
+    path = convexity_db.execute("PRAGMA database_list").fetchone()[2]
+    monkeypatch.setattr(orchestrator, "kill_switch_active", lambda: True)
+    monkeypatch.setattr(orchestrator, "load_config", lambda: {"safety": {"dry_run": False}})
+    monkeypatch.setattr(orchestrator, "get_db", lambda cfg: state.connect(path))
+    monkeypatch.setattr(orchestrator, "require_alpaca_credentials", lambda cfg: ("k", "s"))
+    assert orchestrator.run_once() == 0
+    after = _rows(convexity_db)[0]
+    assert after["status"] == "cancelled" and after["exit_reason"] == "kill_cancelled" and venue.orders == {}
