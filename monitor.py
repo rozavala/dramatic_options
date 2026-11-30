@@ -28,6 +28,9 @@ from mark_bound import BoundedMarker
 from options_tradability import parse_osi
 
 log = logging.getLogger("monitor")
+# An order that ended at the venue. "not_found": a submit of unknown outcome, journalled under its client_order_id
+# (#554 review), that the venue never received — it ended with nothing filled.
+_ENDED = ("canceled", "cancelled", "expired", "rejected", "not_found")
 
 CONTRACT_MULTIPLIER = 100.0
 
@@ -530,7 +533,7 @@ def _reconcile_closing(
         if info is None:
             continue
         st = str(info.get("state", "")).lower()
-        if st in ("canceled", "cancelled", "expired", "rejected") and carry.filled_qty(info) > 0:
+        if st in _ENDED and carry.filled_qty(info) > 0:
             st, info = "filled", carry.settle_terminal(info)   # #449: it sold some before it ended — never reopen at full
         sold = min(carry.filled_qty(info) or contracts, contracts) if st == "filled" else 0
         if st == "filled" and sold < contracts:
@@ -550,7 +553,7 @@ def _reconcile_closing(
             res.closed += 1
             res.realized_pnl += pnl
             log.info("CLOSE FILLED (reconciled) #%d %s @ %.2f → P&L $%.0f", pid, pos["contract_symbol"], price, pnl)
-        elif st in ("canceled", "cancelled", "expired", "rejected"):
+        elif st in _ENDED:
             state.revert_closing_to_open(conn, pid, reason=f"close_{st}")  # retry next cycle (fresh id)
             log.info("CLOSE %s (reconciled) #%d %s — reopened to retry", st, pid, pos["contract_symbol"])
         # resting (new/accepted/partially_filled) → leave it working; no cancel_unfilled for closes
@@ -586,14 +589,14 @@ def reconcile_pending(*, conn, broker, clock: Clock, config: dict) -> int:
             continue
         st = str(info.get("state", "")).lower()
         is_attempt = carry.settings(config) is not None and carry.live_attempt(conn, pos)
-        if st in ("canceled", "cancelled", "expired", "rejected") and carry.filled_qty(info) > 0:
+        if st in _ENDED and carry.filled_qty(info) > 0:
             st, info = "filled", carry.settle_terminal(info)   # partly filled before it ended: open what filled
         if st == "filled":
             carry.confirm_fill(conn, pos, info, now_iso)
             n += 1
         elif st == "expired" and not is_attempt and carry.make_intent(conn, pos, config, now):
             n += 1                                   # the DAY order lapsed at the close: carry it to the next session
-        elif st in ("canceled", "cancelled", "expired", "rejected"):
+        elif st in _ENDED:
             state.drop_convexity_position(conn, int(pos["id"]), reason=f"order_{st}")
             n += 1
             if not is_attempt:   # a carry attempt's ending is paged once, by the carry worker

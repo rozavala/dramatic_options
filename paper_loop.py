@@ -607,6 +607,17 @@ def _process_theme(
             contract_symbol=structure.contract.symbol, qty=sizing.contracts, side="buy",
             limit_price=entry_px, client_order_id=coid,
         )
+    if not fill.filled and getattr(fill, "retryable", False):
+        # #554 review: the submit was lost in transit and the venue confirms it holds no such order — nothing was
+        # placed. An error (a carry retries it next tick), never a veto.
+        result.errors += 1
+        state.record_convexity_eval(
+            conn, run_id=run_id, as_of=as_of_iso, theme=theme.name, symbol=theme.symbol,
+            direction=theme.direction, eligible=True, gate_cheap=True,
+            iv_rv=verdict.iv_rv_ratio, otm_skew=verdict.otm_skew_volpts,
+            decision="error", proposal_id=theme.proposal_id, reasons=[f"submit: {fill.note}"], selection=selection,
+        )
+        return
     if not fill.filled:
         result.vetoed += 1
         state.record_convexity_eval(

@@ -89,6 +89,34 @@ class Fill:
     note: str
     order_id: str | None = None
     pending: bool = False   # real order accepted but not yet confirmed filled
+    # #554 review: a submit lost to a timeout/dropped connection that the venue confirms it does NOT hold. Nothing was
+    # placed, so the caller may try again later; it is an error, not a veto.
+    retryable: bool = False
+    # #554 review: a submit whose outcome the venue could not confirm either way. Returned as a PENDING fill keyed by
+    # its client_order_id (``order_id``), so it is journalled, counted at risk, never placed again while unknown, and
+    # reconciled by that id on the next tick (``order_status``/``cancel_order`` accept a client_order_id).
+    unknown: bool = False
+
+
+# #554 review: errors after which a submit may or may not have reached the venue.
+def _transport_error(e: Exception) -> bool:
+    import requests
+
+    return isinstance(e, (requests.exceptions.Timeout, requests.exceptions.ConnectionError))
+
+
+def _duplicate_client_order_id(e: Exception) -> bool:
+    """The venue refused the order because its client_order_id already exists: an earlier send of THIS order (e.g.
+    alpaca-py's own 504 resend, or a re-fired timer after a crash) may have landed."""
+    s = str(e).lower()
+    return "client_order_id" in s and ("unique" in s or "duplicate" in s or "already" in s)
+
+
+def _not_found(e: Exception) -> bool:
+    return getattr(e, "status_code", None) == 404   # anything else (a 5xx, a timeout) is NOT an answer
+
+
+_ENDED_UNFILLED = ("canceled", "cancelled", "expired", "rejected")
 
 
 class Broker(Protocol):
@@ -236,6 +264,9 @@ class _AlpacaBrokerBase:
             )
             order = self._trading.submit_order(req)
         except Exception as e:  # noqa: BLE001 — fail-closed: never crash the cycle
+            if _transport_error(e) or _duplicate_client_order_id(e):
+                return self._resolve_submit(e, client_order_id=client_order_id, label=intent_label,
+                                            what=contract_symbol, qty=int(qty), limit=limit)
             note = f"alpaca {intent_label} FAILED for {contract_symbol}: {e}"
             log.error(note)
             return Fill(False, 0.0, 0, note)
@@ -313,6 +344,9 @@ class _AlpacaBrokerBase:
                                     client_order_id=client_order_id)
             order = self._trading.submit_order(req)
         except Exception as e:  # noqa: BLE001 — fail-closed: never crash the cycle
+            if _transport_error(e) or _duplicate_client_order_id(e):
+                return self._resolve_submit(e, client_order_id=client_order_id, label=label,
+                                            what=f"+{long_symbol}/-{short_symbol}", qty=int(qty), limit=limit)
             note = f"alpaca {label} FAILED for +{long_symbol}/-{short_symbol}: {e}"
             log.error(note)
             return Fill(False, 0.0, 0, note)
@@ -326,11 +360,92 @@ class _AlpacaBrokerBase:
                     f"alpaca {self._venue} SUBMITTED {label} {qty}x +{long_symbol}/-{short_symbol} LIMIT "
                     f"{limit:.2f} (resting)", order_id=oid, pending=True)
 
+    def _resolve_submit(self, cause: Exception, *, client_order_id: str | None, label: str, what: str, qty: int,
+                        limit: float) -> Fill:
+        """#554 review: a submit that timed out, lost its connection, or was refused as a duplicate client_order_id
+        may still be live at the venue. Ask the venue by client_order_id (the submit itself is never resent):
+
+        - found → the Fill the normal path would have returned (filled, or pending with the venue's order id), so it
+          is journalled and reconciled as usual; found but ended unfilled → a definite failure;
+        - not there (404) after a transport error → nothing was placed: a ``retryable`` failure;
+        - the lookup fails too → OUTCOME UNKNOWN: a pending Fill keyed by the client_order_id (``unknown``), paged
+          priority 1. It is journalled like a resting order, so nothing is placed again for it while unknown, and
+          the next tick's ``order_status``/``cancel_order`` resolve it by that id.
+        """
+        if not client_order_id:
+            note = f"alpaca {label} OUTCOME UNKNOWN for {what}: {cause} (no client_order_id to look it up)"
+            log.error(note)
+            self._page_unknown(note)
+            return Fill(False, 0.0, 0, note, unknown=True)
+        try:
+            o = self._trading.get_order_by_client_id(client_order_id)
+        except Exception as e:  # noqa: BLE001 — classify: absent is an answer, anything else is unknown
+            if _not_found(e) and _transport_error(cause):
+                note = (f"alpaca {label} NOT PLACED for {what}: {cause}; the venue holds no order "
+                        f"{client_order_id} (retryable)")
+                log.error(note)
+                return Fill(False, 0.0, 0, note, retryable=True)
+            if _not_found(e):   # refused as a duplicate, yet no such order: report the refusal as it came
+                note = f"alpaca {label} FAILED for {what}: {cause}"
+                log.error(note)
+                return Fill(False, 0.0, 0, note)
+            note = (f"alpaca {label} OUTCOME UNKNOWN for {what} {qty}x LIMIT {limit:.2f}: {cause}; the lookup of "
+                    f"client_order_id {client_order_id} failed too ({e}). Journalled pending under that id; "
+                    "reconciled by it next tick, never placed again while unknown")
+            log.error(note)
+            self._page_unknown(note)
+            return Fill(True, limit, qty, note, order_id=client_order_id, pending=True, unknown=True)
+        status = getattr(o, "status", "")
+        st = str(getattr(status, "value", status)).lower()
+        oid = str(getattr(o, "id", "") or "") or client_order_id
+        filled_price = getattr(o, "filled_avg_price", None)
+        found = f"found by client_order_id {client_order_id} after: {cause}"
+        if st == "filled" and filled_price:
+            try:
+                q = int(float(getattr(o, "filled_qty", None) or qty))
+            except (TypeError, ValueError):
+                q = qty
+            note = (f"alpaca {self._venue} FILLED {label} {q}x {what} @ {abs(float(filled_price)):.2f} ({found})")
+            log.warning(note)
+            return Fill(True, abs(float(filled_price)), q, note, order_id=oid)
+        try:
+            ended_unfilled = st in _ENDED_UNFILLED and float(getattr(o, "filled_qty", None) or 0) == 0
+        except (TypeError, ValueError):
+            ended_unfilled = False
+        if ended_unfilled:
+            note = f"alpaca {label} FAILED for {what}: the venue's order is {st} ({found})"
+            log.error(note)
+            return Fill(False, 0.0, 0, note)
+        # resting, partly filled, or ended after a partial fill: pending — the reconcile settles what filled
+        note = f"alpaca {self._venue} SUBMITTED {label} {qty}x {what} LIMIT {limit:.2f} (resting; {found})"
+        log.warning(note)
+        return Fill(True, limit, qty, note, order_id=oid, pending=True)
+
+    @staticmethod
+    def _page_unknown(note: str) -> None:
+        try:
+            import notify
+
+            notify.send("ORDER OUTCOME UNKNOWN", note, priority=1)
+        except Exception:  # noqa: BLE001 — paging never breaks the cycle
+            log.warning("order-outcome-unknown page failed to send")
+
     # ── reconciliation surface (used by monitor.reconcile_pending) ─────────────
+    # An order reference is the venue's order id, or — for a submit whose outcome was unknown (#554 review) — this
+    # project's client_order_id (``CLIENT_ORDER_ID_PREFIX``…), looked up by that id.
+    def _get_order(self, ref: str):  # noqa: ANN202
+        if str(ref).startswith(CLIENT_ORDER_ID_PREFIX):
+            return self._trading.get_order_by_client_id(ref)
+        return self._trading.get_order_by_id(ref)
+
     def order_status(self, order_id: str) -> dict | None:
         try:
-            o = self._trading.get_order_by_id(order_id)
+            o = self._get_order(order_id)
         except Exception as e:  # noqa: BLE001
+            if str(order_id).startswith(CLIENT_ORDER_ID_PREFIX) and _not_found(e):
+                # a submit of unknown outcome that never reached the venue: it ended unfilled
+                log.warning("order_status(%s): no such order at the venue — it was never placed", order_id)
+                return {"state": "not_found", "filled_qty": 0}
             log.warning("order_status(%s) failed: %s", order_id, e)
             return None
         # alpaca-py returns an ``OrderStatus`` enum whose ``str()`` is "OrderStatus.FILLED",
@@ -346,7 +461,10 @@ class _AlpacaBrokerBase:
 
     def cancel_order(self, order_id: str) -> None:
         try:
-            self._trading.cancel_order_by_id(order_id)
+            ref = str(order_id)
+            if ref.startswith(CLIENT_ORDER_ID_PREFIX):
+                ref = str(self._trading.get_order_by_client_id(ref).id)
+            self._trading.cancel_order_by_id(ref)
         except Exception as e:  # noqa: BLE001
             log.warning("cancel_order(%s) failed: %s", order_id, e)
 

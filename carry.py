@@ -33,7 +33,8 @@ log = logging.getLogger(__name__)
 _ET = ZoneInfo("America/New_York")
 CONTRACT_MULTIPLIER = 100
 _WORKING = ("new", "accepted", "pending_new", "partially_filled", "pending_cancel", "pending_replace")
-_TERMINAL = ("canceled", "cancelled", "expired", "rejected")
+# "not_found": a submit of unknown outcome (#554 review) the venue never received — ended, nothing filled
+_TERMINAL = ("canceled", "cancelled", "expired", "rejected", "not_found")
 
 
 def settings(config: dict) -> dict | None:

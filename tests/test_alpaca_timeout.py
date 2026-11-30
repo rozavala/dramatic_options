@@ -24,13 +24,21 @@ URL = "https://paper-api.alpaca.markets"
 DEFAULT = (ac.DEFAULT_CONNECT_TIMEOUT_S, ac.DEFAULT_READ_TIMEOUT_S)
 
 
+class _Seen(list):
+    def __init__(self):
+        super().__init__()
+        self.methods = []
+
+
 @pytest.fixture
 def stalled_transport(monkeypatch):
-    """Every HTTP send reaches this instead of a socket. Returns the list of timeouts it was sent with."""
-    seen = []
+    """Every HTTP send reaches this instead of a socket. Returns the list of timeouts it was sent with
+    (``.methods``: the HTTP method of each)."""
+    seen = _Seen()
 
     def send(self, request, stream=False, timeout=None, verify=True, cert=None, proxies=None):  # noqa: ANN001
         seen.append(timeout)
+        seen.methods.append(request.method)
         if timeout is None:
             pytest.fail(f"{request.method} {request.url} sent with no timeout: a stalled read would hang (#554)")
         raise requests.exceptions.ReadTimeout(f"Read timed out. (read timeout={timeout[1]})", request=request)
@@ -68,12 +76,28 @@ def test_a_stalled_read_raises_instead_of_hanging(stalled_transport):
     assert stalled_transport == [DEFAULT]          # sent once, bounded; alpaca-py does not retry a timeout
 
 
-def test_a_timed_out_submit_fails_closed_and_is_never_resent(stalled_transport):
+def test_a_timed_out_submit_is_never_resent(stalled_transport, monkeypatch):
+    import notify
+
+    monkeypatch.setattr(notify, "send", lambda *a, **k: None)
     b = AlpacaPaperBroker("k", "s", dry_run=False, equity=100_000.0)
+    coid = "do-open-AG270716P00009000-2026-11-30"
     fill = b.submit_paper(contract_symbol="AG270716P00009000", qty=1, side="buy", limit_price=0.9,
-                          client_order_id="do-open-AG270716P00009000-2026-11-30")
-    assert not fill.filled and "timed out" in fill.note.lower()
-    assert stalled_transport == [DEFAULT]          # exactly one POST: a timed-out submit is never retried
+                          client_order_id=coid)
+    # the lookup by client_order_id stalls too → OUTCOME UNKNOWN, journalled pending under the coid (#554 review)
+    assert fill.unknown and fill.pending and fill.order_id == coid and "timed out" in fill.note.lower()
+    assert stalled_transport == [DEFAULT, DEFAULT] and stalled_transport.methods == ["POST", "GET"]   # one POST
+
+
+def test_the_mleg_submit_twin(stalled_transport, monkeypatch):
+    import notify
+
+    monkeypatch.setattr(notify, "send", lambda *a, **k: None)
+    b = AlpacaPaperBroker("k", "s", dry_run=False, equity=100_000.0)
+    fill = b.submit_spread(long_symbol="UUUU270716C00030000", short_symbol="UUUU270716C00050000", qty=1,
+                           action="open", limit_price=1.0, client_order_id="do-open-UUUU270716C00030000-2026-11-30")
+    assert fill.unknown and fill.pending and "timed out" in fill.note.lower()
+    assert stalled_transport == [DEFAULT, DEFAULT] and stalled_transport.methods == ["POST", "GET"]
 
 
 def test_a_timed_out_cancel_leaves_the_outcome_unknown(stalled_transport):
