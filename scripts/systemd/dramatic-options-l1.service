@@ -11,8 +11,8 @@ Description=Dramatic Options L1 daily forward cycle (council + entries + monitor
 After=network-online.target
 Wants=network-online.target
 # Hard, non-zero exits (no creds, broker unreachable, a TimeoutStartSec kill) page via Pushover.
-# The three SOFT exit-0 conditions (kill-rule / fail-closed council / cost-cap) page in-app
-# from the orchestrator, because OnFailure cannot catch a clean exit.
+# The SOFT exit-0 conditions (kill-rule / fail-closed council / cost-cap / a market-state read that
+# failed twice, #558) page in-app from the orchestrator, because OnFailure cannot catch a clean exit.
 OnFailure=dramatic-options-notify@%n.service
 
 [Service]

@@ -3,7 +3,7 @@
 These are the two pure pieces of the FORWARD_ENABLED + market-open gate that decides — BEFORE
 any LLM spend — whether a cycle evaluates new entries, and that fails CLOSED if the market-state
 call errors. The monitor's closed-market mark-only wiring (#451) is tested in
-tests/test_monitor_mark_only.py; the post-council re-check is exercised by the offline `--demo` run.
+tests/test_monitor_mark_only.py; the post-council re-check and the #558 retry/page are in tests/test_market_read_retry.py.
 """
 
 from datetime import UTC, datetime
@@ -27,12 +27,14 @@ class _Clock:
 
 def test_safe_market_open_fail_closed_on_error():
     # An outage/partial failure must read as CLOSED — never act on an unconfirmed state.
-    assert orchestrator._safe_market_open(_Clock(raises=True)) is False
+    read = orchestrator._safe_market_open(_Clock(raises=True))
+    assert read.open is False and read.failed and not read   # #558: still closed, and now says it FAILED
 
 
 def test_safe_market_open_passthrough():
-    assert orchestrator._safe_market_open(_Clock(open_=True)) is True
-    assert orchestrator._safe_market_open(_Clock(open_=False)) is False
+    assert orchestrator._safe_market_open(_Clock(open_=True)).open is True
+    closed = orchestrator._safe_market_open(_Clock(open_=False))
+    assert closed.open is False and not closed.failed
 
 
 def test_entries_allowed_demo_always_runs():
