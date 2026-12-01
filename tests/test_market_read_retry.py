@@ -21,6 +21,7 @@ import state
 from clock import FixedClock
 
 T0 = datetime(2026, 12, 1, 20, 50, tzinfo=UTC)   # 15:50 ET: the L1's council has just run
+THEMES = ["copper", "grid", "uranium"]            # three council-approved themes, pending submit
 
 
 class _ScriptedClock(FixedClock):
@@ -122,7 +123,7 @@ def test_post_council_error_then_success_lets_the_entries_proceed(convexity_db, 
     sent, _ = pages
     run_id = _run(convexity_db)
     clock = _ScriptedClock([_timeout(), True])
-    assert orchestrator._confirm_open_after_council(convexity_db, run_id, clock, demo=False) is True
+    assert orchestrator._confirm_open_after_council(convexity_db, run_id, clock, demo=False, themes=THEMES) is True
     assert clock.reads == 2 and sent == []
     assert _note(convexity_db, run_id) == "paper cycle"
 
@@ -131,7 +132,7 @@ def test_post_council_two_errors_drop_the_entries_page_once_and_note_the_run(con
     sent, _ = pages
     run_id = _run(convexity_db)
     clock = _ScriptedClock([_timeout(), _timeout()])
-    assert orchestrator._confirm_open_after_council(convexity_db, run_id, clock, demo=False) is False
+    assert orchestrator._confirm_open_after_council(convexity_db, run_id, clock, demo=False, themes=THEMES) is False
     assert clock.reads == 2
     assert len(sent) == 1
     title, message, priority = sent[0]
@@ -145,7 +146,7 @@ def test_post_council_genuine_close_drops_the_entries_silently(convexity_db, pag
     sent, _ = pages
     run_id = _run(convexity_db)
     clock = _ScriptedClock([False])
-    assert orchestrator._confirm_open_after_council(convexity_db, run_id, clock, demo=False) is False
+    assert orchestrator._confirm_open_after_council(convexity_db, run_id, clock, demo=False, themes=THEMES) is False
     assert clock.reads == 1 and sent == []
     assert _note(convexity_db, run_id) == "paper cycle"
 
@@ -154,7 +155,7 @@ def test_post_council_non_transport_error_is_not_retried_fails_closed_and_pages(
     sent, _ = pages
     run_id = _run(convexity_db)
     clock = _ScriptedClock([RuntimeError("forbidden"), True])
-    assert orchestrator._confirm_open_after_council(convexity_db, run_id, clock, demo=False) is False
+    assert orchestrator._confirm_open_after_council(convexity_db, run_id, clock, demo=False, themes=THEMES) is False
     assert clock.reads == 1
     assert [t for t, _, _ in sent] == [orchestrator.ENTRIES_DROPPED_PAGE]
 
@@ -164,19 +165,19 @@ def test_the_page_is_once_per_et_day(convexity_db, pages):
     first, second = _run(convexity_db), _run(convexity_db)
     for run_id in (first, second):   # a re-run the same ET day
         orchestrator._confirm_open_after_council(convexity_db, run_id, _ScriptedClock([_timeout(), _timeout()]),
-                                                 demo=False)
+                                                 demo=False, themes=THEMES)
     assert len(sent) == 1
     assert "paged 2026-12-01 earlier" in _note(convexity_db, second)   # still noted on the run that dropped
     # 00:30 UTC on 12-02 is still 12-01 in New York: the same ET day, no page
     third = _run(convexity_db)
     orchestrator._confirm_open_after_council(
         convexity_db, third, _ScriptedClock([_timeout(), _timeout()], now=T0 + timedelta(hours=3, minutes=40)),
-        demo=False)
+        demo=False, themes=THEMES)
     assert len(sent) == 1
     # the next ET day pages again
     fourth = _run(convexity_db)
     orchestrator._confirm_open_after_council(
-        convexity_db, fourth, _ScriptedClock([_timeout(), _timeout()], now=T0 + timedelta(days=1)), demo=False)
+        convexity_db, fourth, _ScriptedClock([_timeout(), _timeout()], now=T0 + timedelta(days=1)), demo=False, themes=THEMES)
     assert len(sent) == 2 and "paged 2026-12-02" in _note(convexity_db, fourth)
 
 
@@ -185,12 +186,12 @@ def test_an_undelivered_page_is_retried_by_the_next_run_that_day(convexity_db, p
     delivered["ok"] = False
     first = _run(convexity_db)
     orchestrator._confirm_open_after_council(convexity_db, first, _ScriptedClock([_timeout(), _timeout()]),
-                                             demo=False)
+                                             demo=False, themes=THEMES)
     assert "page NOT delivered" in _note(convexity_db, first)
     delivered["ok"] = True
     second = _run(convexity_db)
     orchestrator._confirm_open_after_council(convexity_db, second, _ScriptedClock([_timeout(), _timeout()]),
-                                             demo=False)
+                                             demo=False, themes=THEMES)
     assert len(sent) == 2 and "paged 2026-12-01" in _note(convexity_db, second)
 
 
@@ -201,12 +202,12 @@ def test_a_failing_page_or_note_never_breaks_the_cycle(convexity_db, monkeypatch
     monkeypatch.setattr(notify, "send", boom)
     run_id = _run(convexity_db)
     assert orchestrator._confirm_open_after_council(convexity_db, run_id, _ScriptedClock([_timeout(), _timeout()]),
-                                                    demo=False) is False
+                                                    demo=False, themes=THEMES) is False
 
 
 def test_demo_always_proceeds_without_reading_the_clock(convexity_db, pages):
     clock = _ScriptedClock([])
-    assert orchestrator._confirm_open_after_council(convexity_db, _run(convexity_db), clock, demo=True) is True
+    assert orchestrator._confirm_open_after_council(convexity_db, _run(convexity_db), clock, demo=True, themes=THEMES) is True
     assert clock.reads == 0
 
 
@@ -232,7 +233,7 @@ def test_run_once_submits_no_entries_when_the_post_council_check_says_no(demo_ru
     cycles, _ = demo_run
     checks = []
     monkeypatch.setattr(orchestrator, "_confirm_open_after_council",
-                        lambda conn, run_id, clock, *, demo: checks.append(demo) or False)
+                        lambda conn, run_id, clock, *, demo, themes: checks.append(demo) or False)
     assert orchestrator.run_once(demo=True) == 0
     assert checks == [True] and cycles == []
 
@@ -294,7 +295,7 @@ def test_the_two_pages_debounce_separately(convexity_db, pages):
     """A post-council page today does not swallow a cycle-start page (or the reverse): one debounce per kind."""
     sent, _ = pages
     orchestrator._confirm_open_after_council(convexity_db, _run(convexity_db),
-                                             _ScriptedClock([_timeout(), _timeout()]), demo=False)
+                                             _ScriptedClock([_timeout(), _timeout()]), demo=False, themes=THEMES)
     orchestrator._on_cycle_start_read_failure(convexity_db, _run(convexity_db), _failed(), T0, entry_cycle=True)
     assert [t for t, _, _ in sent] == [orchestrator.ENTRIES_DROPPED_PAGE, orchestrator.ENTRIES_SKIPPED_PAGE]
 
@@ -309,39 +310,185 @@ def test_a_monitor_tick_cycle_start_failure_is_noted_never_paged(convexity_db, p
     assert sent == []
 
 
-class _StopAtMonitor(Exception):
+def test_post_council_page_counts_the_dropped_themes(convexity_db, pages):
+    sent, _ = pages
+    run_id = _run(convexity_db)
+    orchestrator._confirm_open_after_council(convexity_db, run_id, _ScriptedClock([_timeout(), _timeout()]),
+                                             demo=False, themes=THEMES)
+    assert "3 council-approved theme(s)" in sent[0][1] and "the council ran" not in sent[0][1]
+    assert "3 council-approved theme(s); ReadTimeout" in _note(convexity_db, run_id)
+
+
+def test_post_council_failure_with_no_pending_themes_is_not_paged(convexity_db, pages):
+    """themes == [] — the kill state, a cost cap or a fail-closed council (each pages on its own), or no survivors:
+    nothing was dropped, so no ENTRIES DROPPED page and no note. Still fail-closed."""
+    sent, _ = pages
+    run_id = _run(convexity_db)
+    assert orchestrator._confirm_open_after_council(
+        convexity_db, run_id, _ScriptedClock([_timeout(), _timeout()]), demo=False, themes=[]) is False
+    assert sent == [] and _note(convexity_db, run_id) == "paper cycle"
+
+
+def test_post_council_failure_with_the_council_off_pages_the_themes_json_pass(convexity_db, pages):
+    sent, _ = pages
+    run_id = _run(convexity_db)
+    assert orchestrator._confirm_open_after_council(
+        convexity_db, run_id, _ScriptedClock([_timeout(), _timeout()]), demo=False, themes=None) is False
+    assert [t for t, _, _ in sent] == [orchestrator.ENTRIES_DROPPED_PAGE]
+    assert "themes.json (council off)" in sent[0][1]
+
+
+def test_entries_skipped_page_says_the_monitor_pass_ran_mark_only(convexity_db, pages):
+    sent, _ = pages
+    orchestrator._on_cycle_start_read_failure(convexity_db, _run(convexity_db), _failed(), T0, entry_cycle=True)
+    assert "monitor pass ran mark-only" in sent[0][1]
+
+
+# ── F1: exits held by a FAILED read are paged ─────────────────────────────────────────────────────────────
+
+def test_exits_deferred_by_a_failed_read_page_once_per_et_day(convexity_db, pages):
+    sent, _ = pages
+    first, second = _run(convexity_db), _run(convexity_db)
+    orchestrator._page_exits_deferred(convexity_db, first, _failed(), 2, T0)
+    orchestrator._page_exits_deferred(convexity_db, second, _failed(), 3, T0 + timedelta(minutes=30))
+    assert [(t, p) for t, _, p in sent] == [(f"{orchestrator.EXIT_DEFERRED_PAGE} (2 exit(s) held)", 1)]
+    assert "exits DEFERRED: market-state read failed (2 exit(s) held; ReadTimeout" in _note(convexity_db, first)
+    orchestrator._page_exits_deferred(convexity_db, _run(convexity_db), _failed(), 1, T0 + timedelta(days=1))
+    assert len(sent) == 2
+
+
+def test_a_deferral_logs_the_failed_read_as_its_cause(convexity_db, caplog):
+    """The monitor's per-exit deferral line names the cause the orchestrator passes, not always 'market closed'."""
+    from tests.test_monitor_mark_only import CLOSED, TS_CONTRACT, TS_EXP, _FakeBroker, _open, _ts_qp
+    from tests.test_monitor_mark_only import CONFIG as MCONFIG
+
+    _open(convexity_db, contract=TS_CONTRACT, entry_pc=200.0, expiry=TS_EXP)
+    caplog.set_level("INFO", logger="monitor")
+    res = orchestrator.monitor_positions(
+        conn=convexity_db, clock=CLOSED, quote_provider=_ts_qp(), config=MCONFIG, broker=_FakeBroker(),
+        dry_run=True, mark_only=True, underlying_price_of=lambda s: 100.0,
+        mark_only_cause="market-state read FAILED")
+    assert res.deferred == 1
+    assert any("EXIT DEFERRED" in r.message and "market-state read FAILED (mark-only)" in r.message
+               for r in caplog.records)
+
+
+# ── F2: an undelivered page is re-sent by a later run that day ────────────────────────────────────────────
+
+def test_an_undelivered_page_is_resent_by_a_later_run_whatever_it_reads(convexity_db, pages):
+    sent, delivered = pages
+    delivered["ok"] = False
+    first = _run(convexity_db)
+    orchestrator._on_cycle_start_read_failure(convexity_db, first, _failed(), T0, entry_cycle=True)
+    assert _note(convexity_db, first).endswith("page NOT delivered 2026-12-01")
+    tick = _run(convexity_db)                                    # an L2 tick 30 min later: its own read is fine
+    assert orchestrator._resend_undelivered_read_pages(convexity_db, tick, T0 + timedelta(minutes=30)) == 0
+    delivered["ok"] = True                                       # still undelivered → the next tick tries again
+    tick2 = _run(convexity_db)
+    assert orchestrator._resend_undelivered_read_pages(convexity_db, tick2, T0 + timedelta(hours=1)) == 1
+    assert sent[-1][0] == orchestrator.ENTRIES_SKIPPED_PAGE and f"Run #{first}:" in sent[-1][1]
+    assert _note(convexity_db, tick2).endswith(f"(re-sent run #{first}'s page); paged 2026-12-01")
+    n = len(sent)
+    assert orchestrator._resend_undelivered_read_pages(convexity_db, _run(convexity_db),
+                                                       T0 + timedelta(hours=2)) == 0   # delivered: never again
+    assert len(sent) == n
+
+
+def test_an_undelivered_page_from_an_earlier_et_day_is_not_resent(convexity_db, pages):
+    sent, delivered = pages
+    delivered["ok"] = False
+    orchestrator._on_cycle_start_read_failure(convexity_db, _run(convexity_db), _failed(), T0, entry_cycle=True)
+    delivered["ok"] = True
+    assert orchestrator._resend_undelivered_read_pages(convexity_db, _run(convexity_db), T0 + timedelta(days=1)) == 0
+    assert len(sent) == 1
+
+
+def test_resend_reads_each_kind_in_its_own_note_segment(convexity_db, pages):
+    """One run's note can hold two kinds (an L1 whose cycle-start read failed AND held exits): a delivered
+    EXIT DEFERRED must not count as a delivered ENTRIES SKIPPED, and the reverse."""
+    sent, delivered = pages
+    run_id = _run(convexity_db)
+    delivered["ok"] = False
+    orchestrator._on_cycle_start_read_failure(convexity_db, run_id, _failed(), T0, entry_cycle=True)
+    delivered["ok"] = True
+    orchestrator._page_exits_deferred(convexity_db, run_id, _failed(), 1, T0)
+    assert orchestrator._resend_undelivered_read_pages(convexity_db, _run(convexity_db),
+                                                       T0 + timedelta(minutes=30)) == 1
+    assert [t for t, _, _ in sent][-1] == orchestrator.ENTRIES_SKIPPED_PAGE
+
+
+# ── the real (non-demo) run_once on a fake Alpaca client, clock pinned ───────────────────────────────────
+
+class _StopCycle(BaseException):   # BaseException: passes through the cycle's fail-soft ``except Exception``
     pass
 
 
 @pytest.fixture
-def live_cycle_start(tmp_path, monkeypatch, pages):
-    """The real (non-demo) ``run_once`` path up to the cycle-start market read, on a fake Alpaca client: stopped at
-    ``monitor_mode``, the first thing after the read. Returns ``run(outcomes, monitor_only)`` and the pages."""
+def live(tmp_path, monkeypatch, pages):
+    """``run_once`` through the live branch on a fake Alpaca client, with the clock pinned to T0 (no wall clock).
+    The monitor pass is a spy returning ``deferred`` held exits; the null books, drawdown, carry and venue check are
+    stubbed; the council is off. Stops at the entry submit (``run_paper_cycle``) or at the end-of-cycle summary.
+    Returns ``run(outcomes, monitor_only, deferred=0)`` → (market reads, monitor_mode's market_open)."""
     import json as _json
     from pathlib import Path
+    from types import SimpleNamespace
 
+    import carry
     import data.alpaca_client as ac
+    import listing_guard
+    import venue_check
+    from clock import LiveClock
+    from monitor import MonitorResult
+
+    class _PinnedLiveClock(LiveClock):
+        def now(self):
+            return T0
 
     path = tmp_path / "l1.db"
     cfg = _json.loads((Path(orchestrator.__file__).parent / "config.json").read_text())
     cfg["safety"] = {"dry_run": True, "paper": True}
     cfg["alpaca"] = {"paper": True}
     cfg["forward_enabled"] = True
+    cfg.setdefault("council", {})["enabled"] = False
+    cfg["cache"] = {"dir": str(tmp_path / "cache")}
+    monkeypatch.setattr(orchestrator, "LiveClock", _PinnedLiveClock)
     monkeypatch.setattr(orchestrator, "kill_switch_active", lambda: False)
     monkeypatch.setattr(orchestrator, "load_config", lambda: cfg)
     monkeypatch.setattr(orchestrator, "get_db", lambda c: state.connect(path))
     monkeypatch.setattr(orchestrator, "require_alpaca_credentials", lambda c: ("k", "s"))
     monkeypatch.setattr(orchestrator, "_select_broker", lambda config, **kw: object())
-    seen = []
+    monkeypatch.setattr(orchestrator, "reconcile_pending", lambda **kw: 0)
+    nothing = SimpleNamespace(marked=0, closed=0)
+    monkeypatch.setattr(orchestrator.shadow_book, "mark_shadow_positions", lambda **kw: nothing)
+    monkeypatch.setattr(orchestrator.fixed_basket, "mark_fixed_basket_positions", lambda **kw: nothing)
+    monkeypatch.setattr(orchestrator, "_page_drawdown_warn", lambda *a, **k: False)
+    monkeypatch.setattr(carry, "work_carried", lambda *a, **k: 0)
+    monkeypatch.setattr(venue_check, "run_tick", lambda *a, **k: None)
+    monkeypatch.setattr(listing_guard, "run_nightly", lambda *a, **k: None)
 
-    def stop(**kw):
-        seen.append(kw["market_open"])
-        raise _StopAtMonitor
+    def stop(*a, **k):
+        raise _StopCycle
 
-    monkeypatch.setattr(orchestrator, "monitor_mode", stop)
+    monkeypatch.setattr(orchestrator, "run_paper_cycle", stop)
+    monkeypatch.setattr(orchestrator, "_print_book_summary", stop)
+    seen = {"market_open": [], "cause": [], "entries": []}
+    real_mode = orchestrator.monitor_mode
+    monkeypatch.setattr(orchestrator, "monitor_mode",
+                        lambda **kw: seen["market_open"].append(kw["market_open"]) or real_mode(**kw))
+    real_allowed = orchestrator.entries_allowed
+    monkeypatch.setattr(orchestrator, "entries_allowed",
+                        lambda **kw: seen["entries"].append(real_allowed(**kw)) or seen["entries"][-1])
+    held = {"n": 0}
 
-    def run(outcomes, *, monitor_only):
+    def monitor(**kw):
+        seen["cause"].append(kw.get("mark_only_cause"))
+        return MonitorResult(deferred=held["n"] if kw["mark_only"] else 0)
+
+    monkeypatch.setattr(orchestrator, "monitor_positions", monitor)
+
+    def run(outcomes, *, monitor_only, deferred=0):
         reads = []
+        held["n"] = deferred
 
         class FakeClient:
             def __init__(self, *a, **k):
@@ -358,36 +505,77 @@ def live_cycle_start(tmp_path, monkeypatch, pages):
                 return o
 
         monkeypatch.setattr(ac, "AlpacaClient", FakeClient)
-        with pytest.raises(_StopAtMonitor):
+        with pytest.raises(_StopCycle):
             orchestrator.run_once(monitor_only=monitor_only)
-        return len(reads), seen[-1]
+        return len(reads), seen["market_open"][-1]
 
-    return run, pages[0], cfg
-
-
-def test_run_once_l1_cycle_start_double_failure_pages_once(live_cycle_start):
-    run, sent, _ = live_cycle_start
-    assert run([_timeout(), _conn_error()], monitor_only=False) == (2, False)
-    assert run([_timeout(), _timeout()], monitor_only=False) == (2, False)    # a re-run the same ET day
-    assert [(t, p) for t, _, p in sent] == [(orchestrator.ENTRIES_SKIPPED_PAGE, 1)]
+    return SimpleNamespace(run=run, sent=pages[0], delivered=pages[1], cfg=cfg, seen=seen, path=path)
 
 
-def test_run_once_monitor_tick_double_failure_never_pages(live_cycle_start):
-    run, sent, _ = live_cycle_start
+def _live_not_dry(live):
+    """mark_only needs DRY_RUN off (monitor_mode): the deferral pages are about real exits."""
+    live.cfg["safety"] = {"dry_run": False, "paper": True}
+
+
+def test_run_once_l1_cycle_start_double_failure_pages_once(live):
+    assert live.run([_timeout(), _conn_error()], monitor_only=False) == (2, False)
+    assert live.run([_timeout(), _timeout()], monitor_only=False) == (2, False)    # a re-run the same ET day
+    assert [(t, p) for t, _, p in live.sent] == [(orchestrator.ENTRIES_SKIPPED_PAGE, 1)]
+
+
+def test_run_once_l1_failed_read_names_it_as_the_entries_skipped_reason(live):
+    """#558 F5: run_once passes market_read_failed into entries_allowed (the logged reason)."""
+    live.run([_timeout(), _timeout()], monitor_only=False)
+    assert live.seen["entries"][-1] == (False, "market-state read failed (fail-closed) — no entries, no LLM spend.")
+
+
+def test_run_once_monitor_tick_double_failure_never_pages(live):
     for _ in range(2):
-        assert run([_timeout(), _conn_error()], monitor_only=True) == (2, False)
-    assert sent == []
+        assert live.run([_timeout(), _conn_error()], monitor_only=True) == (2, False)
+    assert live.sent == []
 
 
-def test_run_once_l1_cycle_start_retry_then_open_does_not_page(live_cycle_start):
-    run, sent, _ = live_cycle_start
-    assert run([_timeout(), True], monitor_only=False) == (2, True)
-    assert sent == []
+def test_run_once_l1_cycle_start_retry_then_open_does_not_page(live):
+    assert live.run([_timeout(), True, True], monitor_only=False) == (3, True)   # 3rd read: the post-council check
+    assert live.sent == []
 
 
-def test_run_once_inert_env_cycle_start_failure_never_pages(live_cycle_start):
+def test_run_once_inert_env_cycle_start_failure_never_pages(live):
     """FORWARD_ENABLED=false: the env never enters, so a failed read skipped nothing — noted, not paged."""
-    run, sent, cfg = live_cycle_start
-    cfg["forward_enabled"] = False
-    assert run([_timeout(), _timeout()], monitor_only=False) == (2, False)
-    assert sent == []
+    live.cfg["forward_enabled"] = False
+    assert live.run([_timeout(), _timeout()], monitor_only=False) == (2, False)
+    assert live.sent == []
+
+
+def test_run_once_l1_post_council_double_failure_pages_entries_dropped(live):
+    assert live.run([True, _timeout(), _timeout()], monitor_only=False) == (3, True)   # stops at the summary
+    assert [t for t, _, _ in live.sent] == [orchestrator.ENTRIES_DROPPED_PAGE]
+    assert "themes.json (council off)" in live.sent[0][1]
+
+
+def test_run_once_monitor_tick_held_exits_after_a_failed_read_page_once(live):
+    _live_not_dry(live)
+    live.run([_timeout(), _timeout()], monitor_only=True, deferred=2)
+    live.run([_timeout(), _timeout()], monitor_only=True, deferred=2)                # the next tick, same ET day
+    assert [t for t, _, _ in live.sent] == [f"{orchestrator.EXIT_DEFERRED_PAGE} (2 exit(s) held)"]
+    assert live.seen["cause"] == ["market-state read FAILED"] * 2
+
+
+def test_run_once_held_exits_on_a_genuine_close_are_not_paged(live):
+    _live_not_dry(live)
+    live.run([False], monitor_only=True, deferred=2)
+    assert live.sent == [] and live.seen["cause"] == ["market closed"]
+
+
+def test_run_once_failed_read_with_nothing_held_does_not_page_deferred(live):
+    _live_not_dry(live)
+    live.run([_timeout(), _timeout()], monitor_only=True, deferred=0)
+    assert live.sent == []
+
+
+def test_run_once_a_later_tick_resends_an_undelivered_page(live):
+    live.delivered["ok"] = False
+    live.run([_timeout(), _timeout()], monitor_only=False)                           # L1: ENTRIES SKIPPED undelivered
+    live.delivered["ok"] = True
+    live.run([True], monitor_only=True)                                               # an L2 tick that reads fine
+    assert [t for t, _, _ in live.sent] == [orchestrator.ENTRIES_SKIPPED_PAGE] * 2

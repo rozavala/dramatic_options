@@ -124,6 +124,7 @@ class MonitorResult:
     profit_taken: int = 0
     time_stopped: int = 0
     deferred: int = 0         # mark-only (#451): a triggered exit left open for the next open-market tick
+    mark_only_cause: str = "market closed"   # why this pass is mark-only, for the deferral log (#558)
     orphaned: int = 0         # §3c (#444): a triggered exit with no sellable bid, left OPEN and tagged orphaned
     unmarked: int = 0
     realized_pnl: float = 0.0
@@ -166,6 +167,7 @@ def monitor_positions(
     broker=None,
     dry_run: bool = True,
     mark_only: bool = False,
+    mark_only_cause: str = "market closed",
 ) -> MonitorResult:
     """Mark + apply exits to every open position. Returns a MonitorResult.
 
@@ -184,6 +186,8 @@ def monitor_positions(
     sold, so booking one would close the journal row while the contract stays at the broker. Each is logged as
     deferred and stays open; the next open-market tick re-evaluates it through the normal path (a real sell if it
     still triggers and is sellable; left open as ``orphaned`` if its bid is below ``min_close_bid``).
+    ``mark_only_cause`` is what each deferral logs as the reason: "market closed", or (#558) "market-state read
+    FAILED" when the orchestrator could not read the market state.
     """
     exits = config.get("convexity_exits", {})
     profit_mult = float(exits.get("profit_take_multiple", 4.0))
@@ -193,7 +197,7 @@ def monitor_positions(
     now = clock.now()
     today = et_date(now)  # the ET trading date, not the UTC date (#480)
     as_of_iso = now.isoformat()
-    res = MonitorResult()
+    res = MonitorResult(mark_only_cause=mark_only_cause)
     real_submit = broker is not None and not dry_run and not mark_only
     marker = BoundedMarker(quote_provider, underlying_price_of, book="real")   # #533: no mark above its bound
 
@@ -278,8 +282,8 @@ def monitor_positions(
 def _defer(res, pos, reason: str) -> None:
     """Mark-only (#451): a triggered exit on a closed-market tick is left open, never booked without a sale."""
     res.deferred += 1
-    log.info("EXIT DEFERRED #%d %s (%s): market closed (mark-only) — left open; the next open-market tick "
-             "re-evaluates it", int(pos["id"]), pos["contract_symbol"], reason)
+    log.info("EXIT DEFERRED #%d %s (%s): %s (mark-only) — left open; the next open-market tick re-evaluates it",
+             int(pos["id"]), pos["contract_symbol"], reason, res.mark_only_cause)
 
 
 def _exit_position(
