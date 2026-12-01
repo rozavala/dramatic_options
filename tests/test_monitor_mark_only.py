@@ -189,8 +189,8 @@ def test_run_once_wires_monitor_mode_into_the_monitor_pass():
     call = src[src.index("mres = monitor_positions("):]
     call = call[:call.index(")\n")]
     assert "dry_run=monitor_dry_run" in call and "mark_only=mark_only" in call
-    assert src.index("market_open = _safe_market_open(clock)") < src.index("monitor_mode(") < src.index(
-        "mres = monitor_positions(")
+    assert (src.index("market_read = _safe_market_open(clock)") < src.index("market_open = market_read.open")
+            < src.index("monitor_mode(") < src.index("mres = monitor_positions("))
 
 
 def test_mark_only_alone_transmits_nothing_and_skips_the_closing_reconcile(convexity_db, monkeypatch):

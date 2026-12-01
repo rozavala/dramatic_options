@@ -22,8 +22,11 @@ import logging
 import os
 import sys
 import tempfile
+from collections.abc import Callable
+from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
+from typing import TypeVar
 
 import cheapness_watch
 import clusters
@@ -68,6 +71,7 @@ from state import append_run_note, get_db, record_run
 from themes import active_themes, load_themes
 
 log = logging.getLogger("orchestrator")
+_T = TypeVar("_T")
 # Both spellings of the repo dir: record.pathname is the code's co_filename, which keeps a symlinked path unresolved
 # (a script run through a symlinked checkout), while the modules' own paths may be resolved.
 _REPO_DIRS = tuple({str(Path(__file__).resolve().parent) + os.sep, os.path.dirname(os.path.abspath(__file__)) + os.sep})
@@ -338,17 +342,23 @@ def _select_broker(config: dict, *, is_live: bool, api_key: str, secret_key: str
     return AlpacaPaperBroker(api_key, secret_key, dry_run=dry_run, equity=equity, timeout=timeout)
 
 
-def _read_opening_equity(client) -> float:  # noqa: ANN001 — AlpacaClient, duck-typed
-    """The cycle's first broker read, retried ONCE after a timeout or connection error (#554): one stalled
-    connection must not cost the day's council. A second failure, or any other error (auth, API), propagates to
-    the caller's fail-closed exit unchanged. Reads only — an order submit is never retried."""
+def _read_once_more_on_transport_error(read: Callable[[], _T], what: str) -> _T:
+    """``read()``, retried ONCE after a timeout or connection error (#554, #558). A second failure, or any other
+    error (auth, API, a bug), propagates to the caller unchanged. For READS only — an order submit is never
+    retried."""
     import requests
 
     try:
-        return client.get_equity()
+        return read()
     except (requests.exceptions.Timeout, requests.exceptions.ConnectionError) as e:
-        log.warning("Alpaca equity read failed (%s: %s) — retrying once", type(e).__name__, e)
-        return client.get_equity()
+        log.warning("Alpaca %s read failed (%s: %s) — retrying once", what, type(e).__name__, e)
+        return read()
+
+
+def _read_opening_equity(client) -> float:  # noqa: ANN001 — AlpacaClient, duck-typed
+    """The cycle's first broker read, retried once on a transport error (#554): one stalled connection must not
+    cost the day's council. Anything else propagates to the caller's fail-closed exit unchanged."""
+    return _read_once_more_on_transport_error(client.get_equity, "equity")
 
 
 def _newest_periodic_lookup(cache, edgar_client, now):
@@ -449,19 +459,81 @@ def _build_framer_router(config: dict, *, demo: bool, disc: dict):
         return None
 
 
-def _safe_market_open(clock: Clock) -> bool:
-    """``clock.is_market_open()`` wrapped FAIL-CLOSED (PR2 R5).
+@dataclass(frozen=True)
+class MarketRead:
+    """One market-state read (#558). Only ``open`` permits a real submit; a genuine close and a failed read both
+    block (fail-closed). ``failed`` tells them apart, so a read failure can be paged and noted while a genuine close
+    stays silent. ``bool()`` is ``open``: a caller that tests the value as a bool still fails closed on an error."""
 
-    The market-state call hits the broker/network; any error (outage, partial failure) must
-    NOT be read as "open". Returning False means: no new entries, and the monitor runs
-    mark-only (no real SELL_TO_CLOSE, and no exit booked without one) — we never act on an
-    unconfirmed market state.
+    open: bool
+    error: str = ""   # "<ExceptionType>: <message>" when the read failed (open is then False), else ""
+
+    @property
+    def failed(self) -> bool:
+        return bool(self.error)
+
+    def __bool__(self) -> bool:
+        return self.open
+
+
+def _safe_market_open(clock: Clock) -> MarketRead:
+    """``clock.is_market_open()`` wrapped FAIL-CLOSED (PR2 R5), read once more after a transport error (#558).
+
+    The market-state call hits the broker/network; any error (outage, partial failure) must NOT be read as "open".
+    A closed read means: no new entries, and the monitor runs mark-only (no real SELL_TO_CLOSE, and no exit booked
+    without one) — we never act on an unconfirmed market state. A timeout or connection error is retried once, as
+    the opening equity read is (#554); a second failure, or any other error, returns a ``failed`` closed read. A
+    genuine ``False`` (the market really closed) is never retried.
     """
     try:
-        return bool(clock.is_market_open())
+        return MarketRead(open=bool(_read_once_more_on_transport_error(clock.is_market_open, "market-state")))
     except Exception as e:  # noqa: BLE001 — fail-closed: unknown ⇒ treat as closed
         log.warning("market-state check failed (%s) — treating market as CLOSED (fail-closed).", e)
-        return False
+        return MarketRead(open=False, error=f"{type(e).__name__}: {e}")
+
+
+ENTRIES_DROPPED_PAGE = "ENTRIES DROPPED — market-state read failed after the council"
+_DROPPED_NOTE = "entries DROPPED: market-state read failed after the council"
+
+
+def _note_entries_dropped(conn, run_id: int, read: MarketRead, now: datetime) -> None:  # noqa: ANN001
+    """#558: the post-council market read FAILED (not a genuine close), so the council's entries were dropped. Page
+    once per ET day and record it in the run's note. The debounce is the note itself: ``paged <ET date>`` is
+    written only after a DELIVERED page (as ``monitor._page_once`` since #479), so an undelivered page is retried by
+    the next run that day. Never raises: paging and the note never break the cycle."""
+    from clock import et_date
+
+    today = et_date(now).isoformat()
+    try:
+        already = conn.execute("SELECT 1 FROM runs WHERE note LIKE ? LIMIT 1",
+                               (f"%{_DROPPED_NOTE}%paged {today}%",)).fetchone() is not None
+        delivered = already or notify.send(
+            ENTRIES_DROPPED_PAGE,
+            f"Run #{run_id}: the council ran, then the market-state read failed ({read.error}). No entries were "
+            "submitted this cycle (fail-closed); the L1 runs once a day.", priority=1)
+        tail = f"paged {today} earlier" if already else (f"paged {today}" if delivered else "page NOT delivered")
+        append_run_note(conn, run_id, f"{_DROPPED_NOTE} ({read.error}); {tail}")
+    except Exception:  # noqa: BLE001 — paging and the note never break the cycle
+        log.warning("entries-dropped page/note failed (non-fatal)")
+
+
+def _confirm_open_after_council(conn, run_id: int, clock: Clock, *, demo: bool) -> bool:  # noqa: ANN001
+    """The post-council re-check (PR2 R7): True only if the market reads OPEN right before the entries submit. demo
+    always proceeds (its FixedClock reads closed). A genuine close is a WARNING, as before; a FAILED read (#558:
+    read twice) drops the entries the council just paid for, so it is an ERROR, paged once per ET day and noted on
+    the run."""
+    if demo:
+        return True
+    read = _safe_market_open(clock)
+    if read.open:
+        return True
+    if read.failed:
+        log.error("Market-state read FAILED after the council ran (%s) — fail-closed: no entries submitted this "
+                  "cycle.", read.error)
+        _note_entries_dropped(conn, run_id, read, clock.now())
+    else:
+        log.warning("Market closed after the council ran — no entries submitted this cycle.")
+    return False
 
 
 def monitor_mode(*, dry_run: bool, market_open: bool, demo: bool) -> tuple[bool, bool]:
@@ -478,7 +550,8 @@ def monitor_mode(*, dry_run: bool, market_open: bool, demo: bool) -> tuple[bool,
     return True, not dry_run and not demo
 
 
-def entries_allowed(*, forward_enabled: bool, market_open: bool, demo: bool) -> tuple[bool, str]:
+def entries_allowed(*, forward_enabled: bool, market_open: bool, demo: bool,
+                    market_read_failed: bool = False) -> tuple[bool, str]:
     """Whether to evaluate NEW entries this cycle (PR2 §B). Pure → unit-testable.
 
     Order matters: ``demo`` always evaluates (the offline experiment must run regardless of
@@ -492,6 +565,8 @@ def entries_allowed(*, forward_enabled: bool, market_open: bool, demo: bool) -> 
     if not forward_enabled:
         return False, "FORWARD_ENABLED=false — env is installed-but-inert; no entries."
     if not market_open:
+        if market_read_failed:   # #558: say what happened — an unconfirmed state, not a closed market
+            return False, "market-state read failed (fail-closed) — no entries, no LLM spend."
         return False, "market closed (holiday/half-day/after-hours) — no entries, no LLM spend."
     return True, "ok"
 
@@ -969,7 +1044,18 @@ def run_once(cli_live: bool = False, demo: bool = False, monitor_only: bool = Fa
 
         # Market state, checked ONCE per cycle, FAIL-CLOSED (PR2 R5). Gates both the monitor's
         # real submits (below) and the entry path (§2). Unknown/error ⇒ treated as closed.
-        market_open = _safe_market_open(clock)
+        market_read = _safe_market_open(clock)
+        market_open = market_read.open
+        if market_read.failed:
+            # #558: read twice and failed. Not paged: this tick runs mark-only and the next 30-min L2 tick re-reads
+            # (its exits run then). On the L1 this also skips the day's entries, before the council spends.
+            log.warning("market-state read FAILED at cycle start (%s) — mark-only, no entries this tick; the next "
+                        "tick (30 min) re-reads.", market_read.error)
+            try:
+                append_run_note(conn, run_id, f"market_read: FAILED at cycle start ({market_read.error}) — "
+                                              "mark-only, no entries")
+            except Exception:  # noqa: BLE001 — the note is best-effort
+                pass
 
         # 1. Monitor pass — reconcile pending real orders, then mark + fire exits.
         #    When the market is CLOSED the monitor runs MARK-ONLY (monitor_mode): dry_run is forced
@@ -1074,7 +1160,7 @@ def run_once(cli_live: bool = False, demo: bool = False, monitor_only: bool = Fa
         if not monitor_only:
             allowed, why = entries_allowed(
                 forward_enabled=bool(config.get("forward_enabled", False)),
-                market_open=market_open, demo=demo,
+                market_open=market_open, demo=demo, market_read_failed=market_read.failed,
             )
             if not allowed:
                 log.info("Entries skipped: %s", why)
@@ -1190,9 +1276,7 @@ def run_once(cli_live: bool = False, demo: bool = False, monitor_only: bool = Fa
                 # Post-council re-check (PR2 R7): the council can take minutes; re-confirm the
                 # market is still open immediately before submitting so "no entry outside RTH"
                 # is literally true, not merely bounded by TimeoutStartSec. demo always proceeds.
-                if not demo and not _safe_market_open(clock):
-                    log.warning("Market closed after the council ran — no entries submitted this cycle.")
-                else:
+                if _confirm_open_after_council(conn, run_id, clock, demo=demo):
                     result = run_paper_cycle(
                         config=config, conn=conn, clock=clock, provider=provider, broker=broker,
                         themes=themes, run_id=run_id, chain_cache=chain_cache,
