@@ -238,8 +238,8 @@ def test_run_once_submits_no_entries_when_the_post_council_check_says_no(demo_ru
 
 
 def test_run_once_cycle_start_read_failure_is_noted_and_retried(demo_run, monkeypatch):
-    """The cycle-start read goes through the same retry; a second failure is a WARNING plus a run note (no page:
-    the next tick re-reads)."""
+    """The cycle-start read goes through the same retry; in demo a second failure is a WARNING plus a run note, not a
+    page (demo entries always evaluate, so nothing was skipped)."""
     cycles, notes = demo_run
     clocks = []
 
@@ -248,6 +248,8 @@ def test_run_once_cycle_start_read_failure_is_noted_and_retried(demo_run, monkey
         return clocks[-1]
 
     monkeypatch.setattr(orchestrator, "FixedClock", scripted)
+    cfg = orchestrator.load_config()
+    monkeypatch.setattr(orchestrator, "load_config", lambda: {**cfg, "forward_enabled": True})  # demo never pages
     modes = []
     real_mode = orchestrator.monitor_mode
     monkeypatch.setattr(orchestrator, "monitor_mode", lambda **kw: modes.append(kw) or real_mode(**kw))
@@ -257,7 +259,7 @@ def test_run_once_cycle_start_read_failure_is_noted_and_retried(demo_run, monkey
     assert clocks[0].reads == 2
     assert [m["market_open"] for m in modes] == [False]   # the monitor saw a closed (failed) market: fail-closed
     assert any(n.startswith("market_read: FAILED at cycle start (ConnectionError") for n in notes)
-    assert not [a for a in sent if a and a[0] == orchestrator.ENTRIES_DROPPED_PAGE]
+    assert not [a for a in sent if a and a[0] in (orchestrator.ENTRIES_DROPPED_PAGE, orchestrator.ENTRIES_SKIPPED_PAGE)]
 
 
 def test_entries_allowed_names_a_failed_read():
@@ -266,3 +268,126 @@ def test_entries_allowed_names_a_failed_read():
     assert ok is False and why.startswith("market-state read failed")
     ok, why = orchestrator.entries_allowed(forward_enabled=True, market_open=False, demo=False)
     assert ok is False and why.startswith("market closed")
+
+
+# ── the cycle-start read (#558 follow-up: the L1 pages, a --monitor tick does not) ──────────────────────────
+
+def _failed():
+    return orchestrator.MarketRead(open=False, error="ReadTimeout: Read timed out.")
+
+
+def test_an_l1_cycle_start_failure_pages_once_per_et_day(convexity_db, pages):
+    sent, _ = pages
+    first, second = _run(convexity_db), _run(convexity_db)
+    for run_id in (first, second):
+        orchestrator._on_cycle_start_read_failure(convexity_db, run_id, _failed(), T0, entry_cycle=True)
+    assert [(t, p) for t, _, p in sent] == [(orchestrator.ENTRIES_SKIPPED_PAGE, 1)]
+    assert _note(convexity_db, first).endswith("market_read: FAILED at cycle start (ReadTimeout: Read timed out.); "
+                                               "paged 2026-12-01")
+    assert "paged 2026-12-01 earlier" in _note(convexity_db, second)
+    third = _run(convexity_db)
+    orchestrator._on_cycle_start_read_failure(convexity_db, third, _failed(), T0 + timedelta(days=1), entry_cycle=True)
+    assert len(sent) == 2 and "paged 2026-12-02" in _note(convexity_db, third)
+
+
+def test_the_two_pages_debounce_separately(convexity_db, pages):
+    """A post-council page today does not swallow a cycle-start page (or the reverse): one debounce per kind."""
+    sent, _ = pages
+    orchestrator._confirm_open_after_council(convexity_db, _run(convexity_db),
+                                             _ScriptedClock([_timeout(), _timeout()]), demo=False)
+    orchestrator._on_cycle_start_read_failure(convexity_db, _run(convexity_db), _failed(), T0, entry_cycle=True)
+    assert [t for t, _, _ in sent] == [orchestrator.ENTRIES_DROPPED_PAGE, orchestrator.ENTRIES_SKIPPED_PAGE]
+
+
+def test_a_monitor_tick_cycle_start_failure_is_noted_never_paged(convexity_db, pages):
+    sent, _ = pages
+    for _ in range(3):
+        run_id = _run(convexity_db)
+        orchestrator._on_cycle_start_read_failure(convexity_db, run_id, _failed(), T0, entry_cycle=False)
+        assert _note(convexity_db, run_id).endswith("market_read: FAILED at cycle start (ReadTimeout: Read timed out.) "
+                                                    "— mark-only, no entries")
+    assert sent == []
+
+
+class _StopAtMonitor(Exception):
+    pass
+
+
+@pytest.fixture
+def live_cycle_start(tmp_path, monkeypatch, pages):
+    """The real (non-demo) ``run_once`` path up to the cycle-start market read, on a fake Alpaca client: stopped at
+    ``monitor_mode``, the first thing after the read. Returns ``run(outcomes, monitor_only)`` and the pages."""
+    import json as _json
+    from pathlib import Path
+
+    import data.alpaca_client as ac
+
+    path = tmp_path / "l1.db"
+    cfg = _json.loads((Path(orchestrator.__file__).parent / "config.json").read_text())
+    cfg["safety"] = {"dry_run": True, "paper": True}
+    cfg["alpaca"] = {"paper": True}
+    cfg["forward_enabled"] = True
+    monkeypatch.setattr(orchestrator, "kill_switch_active", lambda: False)
+    monkeypatch.setattr(orchestrator, "load_config", lambda: cfg)
+    monkeypatch.setattr(orchestrator, "get_db", lambda c: state.connect(path))
+    monkeypatch.setattr(orchestrator, "require_alpaca_credentials", lambda c: ("k", "s"))
+    monkeypatch.setattr(orchestrator, "_select_broker", lambda config, **kw: object())
+    seen = []
+
+    def stop(**kw):
+        seen.append(kw["market_open"])
+        raise _StopAtMonitor
+
+    monkeypatch.setattr(orchestrator, "monitor_mode", stop)
+
+    def run(outcomes, *, monitor_only):
+        reads = []
+
+        class FakeClient:
+            def __init__(self, *a, **k):
+                pass
+
+            def get_equity(self):
+                return 100000.0
+
+            def is_market_open(self):
+                reads.append(1)
+                o = outcomes[len(reads) - 1]
+                if isinstance(o, BaseException):
+                    raise o
+                return o
+
+        monkeypatch.setattr(ac, "AlpacaClient", FakeClient)
+        with pytest.raises(_StopAtMonitor):
+            orchestrator.run_once(monitor_only=monitor_only)
+        return len(reads), seen[-1]
+
+    return run, pages[0], cfg
+
+
+def test_run_once_l1_cycle_start_double_failure_pages_once(live_cycle_start):
+    run, sent, _ = live_cycle_start
+    assert run([_timeout(), _conn_error()], monitor_only=False) == (2, False)
+    assert run([_timeout(), _timeout()], monitor_only=False) == (2, False)    # a re-run the same ET day
+    assert [(t, p) for t, _, p in sent] == [(orchestrator.ENTRIES_SKIPPED_PAGE, 1)]
+
+
+def test_run_once_monitor_tick_double_failure_never_pages(live_cycle_start):
+    run, sent, _ = live_cycle_start
+    for _ in range(2):
+        assert run([_timeout(), _conn_error()], monitor_only=True) == (2, False)
+    assert sent == []
+
+
+def test_run_once_l1_cycle_start_retry_then_open_does_not_page(live_cycle_start):
+    run, sent, _ = live_cycle_start
+    assert run([_timeout(), True], monitor_only=False) == (2, True)
+    assert sent == []
+
+
+def test_run_once_inert_env_cycle_start_failure_never_pages(live_cycle_start):
+    """FORWARD_ENABLED=false: the env never enters, so a failed read skipped nothing — noted, not paged."""
+    run, sent, cfg = live_cycle_start
+    cfg["forward_enabled"] = False
+    assert run([_timeout(), _timeout()], monitor_only=False) == (2, False)
+    assert sent == []

@@ -494,27 +494,48 @@ def _safe_market_open(clock: Clock) -> MarketRead:
 
 ENTRIES_DROPPED_PAGE = "ENTRIES DROPPED — market-state read failed after the council"
 _DROPPED_NOTE = "entries DROPPED: market-state read failed after the council"
+ENTRIES_SKIPPED_PAGE = "ENTRIES SKIPPED — market-state read failed at cycle start"
+_SKIPPED_NOTE = "market_read: FAILED at cycle start"
 
 
-def _note_entries_dropped(conn, run_id: int, read: MarketRead, now: datetime) -> None:  # noqa: ANN001
-    """#558: the post-council market read FAILED (not a genuine close), so the council's entries were dropped. Page
-    once per ET day and record it in the run's note. The debounce is the note itself: ``paged <ET date>`` is
-    written only after a DELIVERED page (as ``monitor._page_once`` since #479), so an undelivered page is retried by
-    the next run that day. Never raises: paging and the note never break the cycle."""
+def _page_read_failure_once(conn, run_id: int, read: MarketRead, now: datetime, *, title: str, note: str,  # noqa: ANN001
+                            what: str) -> None:
+    """#558: a FAILED market read (not a genuine close) cost the day's entries. Page ``title`` once per ET day and
+    record it in the run's note (``<note> (<error>); paged <ET date>``). The debounce is that note, per ``note``
+    kind: ``paged <ET date>`` is written only after a DELIVERED page (as ``monitor._page_once`` since #479), so an
+    undelivered page is retried by the next run that day. Never raises: paging and the note never break the
+    cycle."""
     from clock import et_date
 
     today = et_date(now).isoformat()
     try:
         already = conn.execute("SELECT 1 FROM runs WHERE note LIKE ? LIMIT 1",
-                               (f"%{_DROPPED_NOTE}%paged {today}%",)).fetchone() is not None
+                               (f"%{note}%paged {today}%",)).fetchone() is not None
         delivered = already or notify.send(
-            ENTRIES_DROPPED_PAGE,
-            f"Run #{run_id}: the council ran, then the market-state read failed ({read.error}). No entries were "
-            "submitted this cycle (fail-closed); the L1 runs once a day.", priority=1)
+            title, f"Run #{run_id}: {what} ({read.error}). No entries were submitted this cycle (fail-closed); "
+                   "the L1 runs once a day.", priority=1)
         tail = f"paged {today} earlier" if already else (f"paged {today}" if delivered else "page NOT delivered")
-        append_run_note(conn, run_id, f"{_DROPPED_NOTE} ({read.error}); {tail}")
+        append_run_note(conn, run_id, f"{note} ({read.error}); {tail}")
     except Exception:  # noqa: BLE001 — paging and the note never break the cycle
-        log.warning("entries-dropped page/note failed (non-fatal)")
+        log.warning("market-read failure page/note failed (non-fatal): %s", title)
+
+
+def _on_cycle_start_read_failure(conn, run_id: int, read: MarketRead, now: datetime, *,  # noqa: ANN001
+                                 entry_cycle: bool) -> None:
+    """#558: the cycle-start market read failed twice, so this tick runs mark-only with no entries. A WARNING and a
+    run note always. On an entry cycle (the L1: not ``--monitor``, not demo, FORWARD_ENABLED) the failure also
+    skips the day's entries before the council, so it is paged once per ET day as well. An L2 ``--monitor`` tick
+    is not paged: it never enters, and the next tick (30 min) re-reads, so its exits run then."""
+    log.warning("market-state read FAILED at cycle start (%s) — mark-only, no entries this tick; the next tick "
+                "(30 min) re-reads.", read.error)
+    if entry_cycle:
+        _page_read_failure_once(conn, run_id, read, now, title=ENTRIES_SKIPPED_PAGE, note=_SKIPPED_NOTE,
+                                what="the market-state read failed at cycle start, before the council")
+        return
+    try:
+        append_run_note(conn, run_id, f"{_SKIPPED_NOTE} ({read.error}) — mark-only, no entries")
+    except Exception:  # noqa: BLE001 — the note is best-effort
+        pass
 
 
 def _confirm_open_after_council(conn, run_id: int, clock: Clock, *, demo: bool) -> bool:  # noqa: ANN001
@@ -530,7 +551,8 @@ def _confirm_open_after_council(conn, run_id: int, clock: Clock, *, demo: bool) 
     if read.failed:
         log.error("Market-state read FAILED after the council ran (%s) — fail-closed: no entries submitted this "
                   "cycle.", read.error)
-        _note_entries_dropped(conn, run_id, read, clock.now())
+        _page_read_failure_once(conn, run_id, read, clock.now(), title=ENTRIES_DROPPED_PAGE, note=_DROPPED_NOTE,
+                                what="the council ran, then the market-state read failed")
     else:
         log.warning("Market closed after the council ran — no entries submitted this cycle.")
     return False
@@ -1046,16 +1068,10 @@ def run_once(cli_live: bool = False, demo: bool = False, monitor_only: bool = Fa
         # real submits (below) and the entry path (§2). Unknown/error ⇒ treated as closed.
         market_read = _safe_market_open(clock)
         market_open = market_read.open
-        if market_read.failed:
-            # #558: read twice and failed. Not paged: this tick runs mark-only and the next 30-min L2 tick re-reads
-            # (its exits run then). On the L1 this also skips the day's entries, before the council spends.
-            log.warning("market-state read FAILED at cycle start (%s) — mark-only, no entries this tick; the next "
-                        "tick (30 min) re-reads.", market_read.error)
-            try:
-                append_run_note(conn, run_id, f"market_read: FAILED at cycle start ({market_read.error}) — "
-                                              "mark-only, no entries")
-            except Exception:  # noqa: BLE001 — the note is best-effort
-                pass
+        if market_read.failed:   # #558: read twice and failed — on the L1 this skips the day's entries (paged)
+            _on_cycle_start_read_failure(
+                conn, run_id, market_read, clock.now(),
+                entry_cycle=not monitor_only and not demo and bool(config.get("forward_enabled", False)))
 
         # 1. Monitor pass — reconcile pending real orders, then mark + fire exits.
         #    When the market is CLOSED the monitor runs MARK-ONLY (monitor_mode): dry_run is forced
