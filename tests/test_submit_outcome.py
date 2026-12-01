@@ -961,6 +961,7 @@ def test_a_persistent_503_on_a_close_pages_once_a_day(venue, convexity_db):
     for hhmm in ("10:00", "10:30", "11:00", "11:30", "12:00"):
         _mon(conn, b, f"2026-11-30T{hhmm}:05-05:00")
     assert [p[0][0] for p in venue.pages].count("ORDER OUTCOME UNKNOWN") == 1
+    assert "CLOSE ENDED BY VENUE — retrying" not in [p[0][0] for p in venue.pages]   # never received ≠ ended
     _mon(conn, b, "2026-12-01T10:00:05-05:00")
     assert [p[0][0] for p in venue.pages].count("ORDER OUTCOME UNKNOWN") == 2
 
@@ -1036,3 +1037,22 @@ def test_a_degraded_venue_pages_a_carry_once_a_day_not_per_attempt(venue, convex
     attempts = [r for r in _rows(convexity_db) if r["order_id"] and r["order_id"].startswith("do-open-FCX")]
     assert len(attempts) >= 2
     assert [p[0][0] for p in venue.pages[n0:]].count("ORDER OUTCOME UNKNOWN") == 1
+
+
+def test_a_close_the_venue_keeps_ending_is_paged_once_a_day(venue, convexity_db):
+    """Round 4: a close the venue accepts and then ends is reverted and re-sent (fresh id) every tick; on main the
+    same-day retry was refused and paged CLOSE REFUSED. Now the end itself is paged, once per position per ET day."""
+    conn, b = convexity_db, _broker()
+    pid = _open_position(conn)
+    for hhmm in ("10:00", "10:30", "11:00", "11:30"):
+        _mon(conn, b, f"2026-11-30T{hhmm}:05-05:00")
+        for o in venue.orders.values():
+            if o["status"] == "accepted":
+                o["status"] = "rejected"                          # the venue accepts, then ends every close
+    titles = [p[0][0] for p in venue.pages]
+    assert titles.count("CLOSE ENDED BY VENUE — retrying") == 1 and len(venue.orders) == 4
+    msg = next(p[0][1] for p in venue.pages if p[0][0] == "CLOSE ENDED BY VENUE — retrying")
+    assert "rejected" in msg and "(attempt 1)" in msg and "KILL" in msg
+    _mon(conn, b, "2026-12-01T10:00:05-05:00")
+    assert [p[0][0] for p in venue.pages].count("CLOSE ENDED BY VENUE — retrying") == 2
+    assert pid

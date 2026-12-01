@@ -625,6 +625,11 @@ def _reconcile_closing(
         elif st in _ENDED:
             state.revert_closing_to_open(conn, pid, reason=f"close_{st}")  # retry next cycle (fresh id)
             log.info("CLOSE %s (reconciled) #%d %s — reopened to retry", st, pid, pos["contract_symbol"])
+            if st != "not_found":   # a close the venue accepted and then ended: re-sent each tick, so say so (#554)
+                _page_once(conn, pos, today, "CLOSE ENDED BY VENUE — retrying",
+                           f"#{pid} {pos['contract_symbol']} {reason}: close order {oid} (attempt "
+                           f"{state.close_attempts(pos)}) is {st} at the venue. Reopened; a fresh close is sent on "
+                           "the next open-market tick, every tick until it fills. Use KILL to stop selling.")
         # resting (new/accepted/partially_filled) → leave it working; no cancel_unfilled for closes
 
 
