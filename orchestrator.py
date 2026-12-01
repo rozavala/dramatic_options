@@ -472,6 +472,11 @@ class MarketRead:
     def failed(self) -> bool:
         return bool(self.error)
 
+    @property
+    def mark_only_cause(self) -> str:
+        """What a mark-only monitor pass logs as the cause of each deferral (#558)."""
+        return "market-state read FAILED" if self.failed else "market closed"
+
     def __bool__(self) -> bool:
         return self.open
 
@@ -489,7 +494,18 @@ def _safe_market_open(clock: Clock) -> MarketRead:
         return MarketRead(open=bool(_read_once_more_on_transport_error(clock.is_market_open, "market-state")))
     except Exception as e:  # noqa: BLE001 — fail-closed: unknown ⇒ treat as closed
         log.warning("market-state check failed (%s) — treating market as CLOSED (fail-closed).", e)
-        return MarketRead(open=False, error=f"{type(e).__name__}: {e}")
+        return MarketRead(open=False, error=_short_error(e))
+
+
+_ERROR_CAP = 200
+
+
+def _short_error(e: BaseException) -> str:
+    """``<ExceptionType>: <message>`` fit for a run note and a page (#558 review N1): whitespace collapsed, no "·"
+    (the run note's segment separator, which the page debounce splits on), at most ``_ERROR_CAP`` characters. A
+    503 from Alpaca can carry a multi-KB HTML body; the journal WARNING above keeps the full text."""
+    text = " ".join(f"{type(e).__name__}: {e}".replace("·", "-").split())
+    return text if len(text) <= _ERROR_CAP else text[:_ERROR_CAP - 1] + "…"
 
 
 ENTRIES_DROPPED_PAGE = "ENTRIES DROPPED — market-state read failed after the council"
@@ -591,15 +607,20 @@ def _on_cycle_start_read_failure(conn, run_id: int, read: MarketRead, now: datet
         log.warning("cycle-start read-failure note failed (non-fatal): %s: %s", type(e).__name__, e)
 
 
-def _page_exits_deferred(conn, run_id: int, read: MarketRead, deferred: int, now: datetime) -> None:  # noqa: ANN001
-    """#558 review F1: a tick whose market read FAILED ran mark-only, so ``deferred`` triggered exits were held open
-    instead of sold. If the mark falls back before a tick reads the market, that sale never happens: page it once
-    per ET day."""
+def _page_exits_deferred(conn, run_id: int, read: MarketRead, mres, now: datetime) -> None:  # noqa: ANN001
+    """#558 review F1: a tick whose market read FAILED ran mark-only, so its triggered exits were held open instead
+    of sold. If the mark falls back before a tick reads the market, that sale never happens: page it once per ET
+    day. Only exits that could have SOLD count (``mres.deferred_sellable``, review N2): an unsellable time-stop
+    re-triggers every tick until expiry, and must not spend the day's page before a real profit-take is held. A
+    genuine close, or nothing sellable held, is not paged."""
+    deferred = int(getattr(mres, "deferred_sellable", 0) or 0)
+    if not read.failed or deferred <= 0:
+        return
     _page_read_failure_once(
         conn, run_id, now, note=_DEFERRED_NOTE, title=f"{EXIT_DEFERRED_PAGE} ({deferred} exit(s) held)",
         detail=f"{deferred} exit(s) held; {read.error}",
-        message=f"Run #{run_id}: the market-state read failed ({read.error}), so {deferred} triggered exit(s) were "
-                "held open, not sold (mark-only). The next tick re-reads; if the mark falls back first, the exit "
+        message=f"Run #{run_id}: the market-state read failed ({read.error}), so {deferred} sellable triggered "
+                "exit(s) were held open, not sold (mark-only). The next tick re-reads; if the mark falls back first, the exit "
                 "will not fire.")
 
 
@@ -621,6 +642,11 @@ def _confirm_open_after_council(conn, run_id: int, clock: Clock, *, demo: bool, 
     elif themes == []:
         log.warning("Market-state read FAILED after the council ran (%s) — no themes were pending; nothing "
                     "dropped.", read.error)
+        try:   # review N4: not paged (nothing dropped), but the run still records the failed read
+            append_run_note(conn, run_id, f"market_read: FAILED after the council ({read.error}) — no themes "
+                                          "pending, nothing dropped")
+        except Exception as e:  # noqa: BLE001 — the note is best-effort
+            log.warning("post-council read-failure note failed (non-fatal): %s: %s", type(e).__name__, e)
     else:
         dropped = "themes.json (council off)" if themes is None else f"{len(themes)} council-approved theme(s)"
         log.error("Market-state read FAILED after the council ran (%s) — fail-closed: %s dropped, no entries "
@@ -1147,8 +1173,6 @@ def run_once(cli_live: bool = False, demo: bool = False, monitor_only: bool = Fa
             _on_cycle_start_read_failure(
                 conn, run_id, market_read, clock.now(),
                 entry_cycle=not monitor_only and not demo and bool(config.get("forward_enabled", False)))
-        if not demo:   # #558 F2: re-send a read-failure page an earlier run today could not deliver
-            _resend_undelivered_read_pages(conn, run_id, clock.now())
 
         # 1. Monitor pass — reconcile pending real orders, then mark + fire exits.
         #    When the market is CLOSED the monitor runs MARK-ONLY (monitor_mode): dry_run is forced
@@ -1164,7 +1188,7 @@ def run_once(cli_live: bool = False, demo: bool = False, monitor_only: bool = Fa
             conn=conn, clock=clock, quote_provider=quote_provider, config=config,
             underlying_price_of=provider.underlying_price, broker=broker,
             dry_run=monitor_dry_run, mark_only=mark_only,
-            mark_only_cause="market-state read FAILED" if market_read.failed else "market closed",
+            mark_only_cause=market_read.mark_only_cause,
         )
         log.info(
             "Monitor: marked=%d closed=%d (expiry=%d profit=%d time=%d) deferred=%d orphaned=%d unmarked=%d "
@@ -1172,8 +1196,12 @@ def run_once(cli_live: bool = False, demo: bool = False, monitor_only: bool = Fa
             mres.marked, mres.closed, mres.expired, mres.profit_taken, mres.time_stopped,
             mres.deferred, mres.orphaned, mres.unmarked, mres.realized_pnl,
         )
-        if market_read.failed and mres.deferred and not demo:   # #558 F1: exits held by a FAILED read, not a close
-            _page_exits_deferred(conn, run_id, market_read, mres.deferred, clock.now())
+        if not demo:
+            # #558 F1/N2: sellable exits held by a FAILED read (not a close) page once per ET day. Then (F2/N3) re-send
+            # a read-failure page an earlier run today could not deliver — after the monitor pass, so a stalled
+            # Pushover never delays the exits.
+            _page_exits_deferred(conn, run_id, market_read, mres, clock.now())
+            _resend_undelivered_read_pages(conn, run_id, clock.now())
 
         # 1b. Brain-off NULL shadow book (T3 PR3b) — mark + exit the simulated control book alongside
         #     the real monitor, every cycle. FAIL-SOFT: a measurement-control bug must never halt the

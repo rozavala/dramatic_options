@@ -7,6 +7,8 @@ drive the orchestrator's own mode decision (``monitor_mode``) into the real ``mo
 
 from datetime import UTC, datetime, timedelta
 
+import pytest
+
 import orchestrator
 import state
 from broker import Fill, PaperBroker
@@ -22,11 +24,19 @@ TS_CONTRACT = "FCX260611C00080000"
 
 
 def _tick(conn, clock, qp, broker, *, dry_run=False, demo=False, **kw):
-    """One L2 monitor pass, wired as the orchestrator wires it."""
-    mdry, mark_only = orchestrator.monitor_mode(dry_run=dry_run, market_open=orchestrator._safe_market_open(clock),
-                                                demo=demo)
+    """One L2 monitor pass, wired as the orchestrator wires it (the mode and, #558, the cause of a mark-only pass)."""
+    read = orchestrator._safe_market_open(clock)
+    mdry, mark_only = orchestrator.monitor_mode(dry_run=dry_run, market_open=read.open, demo=demo)
     return monitor_positions(conn=conn, clock=clock, quote_provider=qp, config=CONFIG, broker=broker,
-                             dry_run=mdry, mark_only=mark_only, underlying_price_of=lambda s: 100.0, **kw)
+                             dry_run=mdry, mark_only=mark_only, underlying_price_of=lambda s: 100.0,
+                             mark_only_cause=read.mark_only_cause, **kw)
+
+
+class _FailingClock(FixedClock):
+    """The broker clock read fails (a non-transport error: no retry) — mark-only with the FAILED cause (#558)."""
+
+    def is_market_open(self) -> bool:
+        raise RuntimeError("clock read failed")
 
 
 def _ts_qp(bid=1.9):
@@ -55,14 +65,16 @@ def test_the_next_open_market_tick_submits_the_deferred_time_stop(convexity_db):
     assert row["status"] == "closing" and row["close_order_id"] == "cl-1" and row["exit_reason"].startswith("time_stop")
 
 
-def test_closed_tick_defers_a_profit_take_then_the_open_tick_sells_it(convexity_db):
+@pytest.mark.parametrize("closed", [CLOSED, _FailingClock(NOW)], ids=["market_closed", "read_failed"])
+def test_closed_tick_defers_a_profit_take_then_the_open_tick_sells_it(convexity_db, closed):
+    # #558 review N5: both mark-only causes defer — a branch that skipped deferral on a FAILED read would book it
     contract = "FCX261218C00080000"
     pid = _open(convexity_db, contract=contract, entry_pc=200.0)          # $900 ≥ 4× $200 → profit-take
     qp = StaticQuoteProvider({contract: 9.0}, bids={contract: 8.9})
     broker = _FakeBroker(sell=Fill(True, 8.9, 1, "filled", order_id="cl-2", pending=False))
-    res = _tick(convexity_db, CLOSED, qp, broker)
+    res = _tick(convexity_db, closed, qp, broker)
     assert _row(convexity_db, pid, "status")["status"] == "open", "a closed-market profit-take was booked unsold"
-    assert broker.sells == [] and res.deferred == 1 and res.profit_taken == 0
+    assert broker.sells == [] and res.deferred == 1 and res.profit_taken == 0 and res.deferred_sellable == 1
     res = _tick(convexity_db, OPEN, qp, broker)
     assert len(broker.sells) == 1 and res.profit_taken == 1 and res.closed == 1
     row = _row(convexity_db, pid, "status, realized_pnl, exit_reason")
@@ -77,7 +89,7 @@ def test_closed_tick_defers_an_unsellable_time_stop_too(convexity_db):
     broker = _FakeBroker()
     res = _tick(convexity_db, CLOSED, _ts_qp(bid=0.0), broker)
     assert _row(convexity_db, pid, "status")["status"] == "open", "a closed-market unsellable exit was booked"
-    assert res.deferred == 1 and res.orphaned == 0
+    assert res.deferred == 1 and res.orphaned == 0 and res.deferred_sellable == 0
     res = _tick(convexity_db, OPEN, _ts_qp(bid=0.0), broker)
     row = _row(convexity_db, pid, "status, exit_reason")
     assert broker.sells == [] and row["status"] == "open" and row["exit_reason"] is None and res.orphaned == 1

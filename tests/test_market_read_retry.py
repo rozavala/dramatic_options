@@ -277,6 +277,12 @@ def _failed():
     return orchestrator.MarketRead(open=False, error="ReadTimeout: Read timed out.")
 
 
+def _held(n: int, sellable: int | None = None):
+    from monitor import MonitorResult
+
+    return MonitorResult(deferred=n, deferred_sellable=n if sellable is None else sellable)
+
+
 def test_an_l1_cycle_start_failure_pages_once_per_et_day(convexity_db, pages):
     sent, _ = pages
     first, second = _run(convexity_db), _run(convexity_db)
@@ -321,12 +327,14 @@ def test_post_council_page_counts_the_dropped_themes(convexity_db, pages):
 
 def test_post_council_failure_with_no_pending_themes_is_not_paged(convexity_db, pages):
     """themes == [] — the kill state, a cost cap or a fail-closed council (each pages on its own), or no survivors:
-    nothing was dropped, so no ENTRIES DROPPED page and no note. Still fail-closed."""
+    nothing was dropped, so no ENTRIES DROPPED page. Still fail-closed, and still noted on the run (review N4)."""
     sent, _ = pages
     run_id = _run(convexity_db)
     assert orchestrator._confirm_open_after_council(
         convexity_db, run_id, _ScriptedClock([_timeout(), _timeout()]), demo=False, themes=[]) is False
-    assert sent == [] and _note(convexity_db, run_id) == "paper cycle"
+    assert sent == []
+    assert _note(convexity_db, run_id).endswith("market_read: FAILED after the council (ReadTimeout: Read timed out. "
+                                                "(read timeout=30)) — no themes pending, nothing dropped")
 
 
 def test_post_council_failure_with_the_council_off_pages_the_themes_json_pass(convexity_db, pages):
@@ -349,11 +357,11 @@ def test_entries_skipped_page_says_the_monitor_pass_ran_mark_only(convexity_db, 
 def test_exits_deferred_by_a_failed_read_page_once_per_et_day(convexity_db, pages):
     sent, _ = pages
     first, second = _run(convexity_db), _run(convexity_db)
-    orchestrator._page_exits_deferred(convexity_db, first, _failed(), 2, T0)
-    orchestrator._page_exits_deferred(convexity_db, second, _failed(), 3, T0 + timedelta(minutes=30))
+    orchestrator._page_exits_deferred(convexity_db, first, _failed(), _held(2), T0)
+    orchestrator._page_exits_deferred(convexity_db, second, _failed(), _held(3), T0 + timedelta(minutes=30))
     assert [(t, p) for t, _, p in sent] == [(f"{orchestrator.EXIT_DEFERRED_PAGE} (2 exit(s) held)", 1)]
     assert "exits DEFERRED: market-state read failed (2 exit(s) held; ReadTimeout" in _note(convexity_db, first)
-    orchestrator._page_exits_deferred(convexity_db, _run(convexity_db), _failed(), 1, T0 + timedelta(days=1))
+    orchestrator._page_exits_deferred(convexity_db, _run(convexity_db), _failed(), _held(1), T0 + timedelta(days=1))
     assert len(sent) == 2
 
 
@@ -411,7 +419,7 @@ def test_resend_reads_each_kind_in_its_own_note_segment(convexity_db, pages):
     delivered["ok"] = False
     orchestrator._on_cycle_start_read_failure(convexity_db, run_id, _failed(), T0, entry_cycle=True)
     delivered["ok"] = True
-    orchestrator._page_exits_deferred(convexity_db, run_id, _failed(), 1, T0)
+    orchestrator._page_exits_deferred(convexity_db, run_id, _failed(), _held(1), T0)
     assert orchestrator._resend_undelivered_read_pages(convexity_db, _run(convexity_db),
                                                        T0 + timedelta(minutes=30)) == 1
     assert [t for t, _, _ in sent][-1] == orchestrator.ENTRIES_SKIPPED_PAGE
@@ -482,7 +490,9 @@ def live(tmp_path, monkeypatch, pages):
 
     def monitor(**kw):
         seen["cause"].append(kw.get("mark_only_cause"))
-        return MonitorResult(deferred=held["n"] if kw["mark_only"] else 0)
+        n = held["n"] if kw["mark_only"] else 0
+        seen.setdefault("order", []).append("monitor")
+        return MonitorResult(deferred=n, deferred_sellable=n)
 
     monkeypatch.setattr(orchestrator, "monitor_positions", monitor)
 
@@ -579,3 +589,90 @@ def test_run_once_a_later_tick_resends_an_undelivered_page(live):
     live.delivered["ok"] = True
     live.run([True], monitor_only=True)                                               # an L2 tick that reads fine
     assert [t for t, _, _ in live.sent] == [orchestrator.ENTRIES_SKIPPED_PAGE] * 2
+
+
+# ── delta review N1–N4 ───────────────────────────────────────────────────────────────────────────────────
+
+_HTML_503 = "<html>\n<head><title>503 Service Temporarily Unavailable</title></head>\n" + (
+    "<body>  upstream · gateway   \t error  </body>\n" * 70)   # ~3 KB, with the note separator " · " inside
+
+
+def test_a_raw_error_body_is_sanitised_for_the_note_and_the_page():
+    read = orchestrator._safe_market_open(_ScriptedClock([RuntimeError(_HTML_503)]))
+    assert len(_HTML_503) > 3000
+    assert read.failed and read.error.startswith("RuntimeError: <html> <head><title>503")
+    assert len(read.error) <= 200 and "·" not in read.error and "\n" not in read.error and "  " not in read.error
+    assert read.error.endswith("…")
+
+
+def test_an_error_with_the_note_separator_still_debounces(convexity_db, pages):
+    """Before N1 the separator inside the error split the note segment, 'paged' was never recognised, and EXIT
+    DEFERRED paged on every tick."""
+    sent, _ = pages
+    read = orchestrator._safe_market_open(_ScriptedClock([RuntimeError("bad gateway · retry later")]))
+    for k in range(3):
+        orchestrator._page_exits_deferred(convexity_db, _run(convexity_db), read, _held(1),
+                                          T0 + timedelta(minutes=30 * k))
+    assert len(sent) == 1
+
+
+def test_a_3kb_error_keeps_the_page_and_the_note_short(convexity_db, pages):
+    sent, _ = pages
+    run_id = _run(convexity_db)
+    read = orchestrator._safe_market_open(_ScriptedClock([RuntimeError(_HTML_503)]))
+    orchestrator._page_exits_deferred(convexity_db, run_id, read, _held(1), T0)
+    assert len(sent[0][1]) < 600 and _note(convexity_db, run_id).endswith("paged 2026-12-01")
+    assert len(_note(convexity_db, run_id)) < 400
+
+
+def test_an_unsellable_time_stop_does_not_spend_the_days_page_before_a_profit_take(convexity_db, pages):
+    """N2: 09:00, the read fails and an unsellable time-stop (bid under min_close_bid) is held: no page — it
+    re-triggers every tick until expiry and could not have sold. 11:00, the read fails again and a sellable
+    profit-take is held: paged, counting only that one."""
+    from convexity_data import StaticQuoteProvider
+    from tests.test_monitor_mark_only import CONFIG as MCONFIG
+    from tests.test_monitor_mark_only import NOW, TS_CONTRACT, TS_EXP, _FakeBroker, _open
+
+    sent, _ = pages
+    pt = "FCX261218C00080000"
+    _open(convexity_db, contract=TS_CONTRACT, entry_pc=500.0, expiry=TS_EXP)
+    nine = NOW.replace(hour=13)                  # 09:00 ET (EDT)
+    read = _failed()
+
+    def tick(at, qp):
+        res = orchestrator.monitor_positions(
+            conn=convexity_db, clock=FixedClock(at), quote_provider=qp, config=MCONFIG, broker=_FakeBroker(),
+            dry_run=True, mark_only=True, underlying_price_of=lambda s: 100.0, mark_only_cause=read.mark_only_cause)
+        orchestrator._page_exits_deferred(convexity_db, _run(convexity_db), read, res, at)
+        return res
+
+    res = tick(nine, StaticQuoteProvider({TS_CONTRACT: 2.0}, bids={TS_CONTRACT: 0.0}))
+    assert res.deferred == 1 and res.deferred_sellable == 0 and sent == []
+    _open(convexity_db, contract=pt, entry_pc=200.0)                         # $900 ≥ 4× $200 → profit-take
+    res = tick(nine + timedelta(hours=2),
+               StaticQuoteProvider({TS_CONTRACT: 2.0, pt: 9.0}, bids={TS_CONTRACT: 0.0, pt: 8.9}))
+    assert res.deferred == 2 and res.deferred_sellable == 1
+    assert [t for t, _, _ in sent] == [f"{orchestrator.EXIT_DEFERRED_PAGE} (1 exit(s) held)"]
+
+
+def test_a_deferral_whose_bid_read_fails_counts_as_sellable(convexity_db):
+    """Unknown sellability errs toward the page, never toward silence."""
+    import monitor
+
+    class _Boom:
+        def option_bid(self, c):
+            raise RuntimeError("quote gone")
+
+    assert monitor._sellable({"contract_symbol": "X"}, _Boom(), 0.05) is True
+    assert monitor._sellable({"contract_symbol": "X"}, type("Q", (), {"option_bid": lambda s, c: None})(), 0.05) \
+        is False
+
+
+def test_run_once_resends_after_the_monitor_pass(live, monkeypatch):
+    """N3: the re-send runs after the monitor pass, so a stalled Pushover never delays the exits."""
+    order = live.seen.setdefault("order", [])
+    real = orchestrator._resend_undelivered_read_pages
+    monkeypatch.setattr(orchestrator, "_resend_undelivered_read_pages",
+                        lambda *a, **k: order.append("resend") or real(*a, **k))
+    live.run([True], monitor_only=True)
+    assert order == ["monitor", "resend"]
