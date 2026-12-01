@@ -16,10 +16,11 @@ from __future__ import annotations
 
 import logging
 from dataclasses import dataclass, field
+from datetime import datetime
 
 import clusters
 import state
-from broker import Broker, make_client_order_id
+from broker import Broker, guard_found_order, make_client_order_id
 from clock import Clock
 from convexity_data import ChainProvider
 from convexity_gate import is_cheap_convexity, realized_vol
@@ -259,7 +260,7 @@ def run_paper_cycle(
                 as_of=as_of, as_of_dt=as_of_dt, as_of_iso=as_of_iso, run_id=run_id,
                 result=result, chain_cache=chain_cache,
                 shadow_provider=shadow_provider, dualread_veto_active=dualread_veto_active,
-                walk=(walk or {}).get(theme.symbol),
+                walk=(walk or {}).get(theme.symbol), clock=clock,
             )
             if is_backfill and result.opened > opened_before:
                 backfill_left -= 1
@@ -336,6 +337,7 @@ def _process_theme(
     theme: Theme, *, config, conn, provider, broker, eligibility, account_equity, gate, book,
     cluster_map, cluster_fraction, as_of, as_of_dt, as_of_iso, run_id, result: CycleResult,
     chain_cache=None, shadow_provider=None, dualread_veto_active=False, walk: dict | None = None,
+    clock: Clock | None = None,
 ) -> None:
     # Correlation-cluster exposure cap (PREREG §5 amendment) — COARSE check FIRST, before the slot
     # reservation: a structurally-full cluster records the structural ``veto-cluster-cap`` (the true
@@ -607,6 +609,8 @@ def _process_theme(
             contract_symbol=structure.contract.symbol, qty=sizing.contracts, side="buy",
             limit_price=entry_px, client_order_id=coid,
         )
+    sent_at = (clock.now() if clock is not None else as_of_dt).isoformat()   # when the submit returned (#554)
+    fill = guard_found_order(conn, fill, what=structure.contract.symbol)   # #554 review
     if not fill.filled:
         result.vetoed += 1
         state.record_convexity_eval(
@@ -661,6 +665,17 @@ def _process_theme(
         short_contract_symbol=(vert.short.symbol if vert is not None else None),
         short_strike=(vert.short.strike if vert is not None else None),
     )
+    if getattr(fill, "unknown", False):   # #554 review: journalled under its reference, dated at the send
+        state.note_unknown_submit(conn, pos_id, ref=str(fill.order_id), at=sent_at)
+        from clock import et_date
+        from monitor import _page_once
+
+        # paged once per ET day per position — a carry attempt pages on its intent, so a degraded venue retried
+        # every tick is one page a day, not one per attempt
+        page_row = {"id": int(walk["intent_id"])} if walk is not None and walk.get("intent_id") else {"id": pos_id}
+        _page_once(conn, {**page_row, "contract_symbol": structure.contract.symbol},
+                   et_date(datetime.fromisoformat(sent_at)), "ORDER OUTCOME UNKNOWN",
+                   f"#{pos_id} {structure.contract.symbol}: {fill.note}")
     # Link the council proposal to the position it became (T2 forward-scoring substrate).
     if theme.proposal_id is not None:
         state.link_proposal_position(conn, theme.proposal_id, pos_id)

@@ -140,7 +140,7 @@ CONTRACT_MULTIPLIER = 100
 DRILL_PREFIX = CLIENT_ORDER_ID_PREFIX + "drill-"        # "do-drill-": still the project's own prefix (#279)
 PAPER_TRADING_URL = "https://paper-api.alpaca.markets"
 NEVER = 1e9                                             # a profit-take multiple no mark reaches
-TERMINAL = ("filled", "canceled", "cancelled", "expired", "rejected")
+TERMINAL = ("filled", "canceled", "cancelled", "expired", "rejected", "not_found")
 TWO_DAY_PATHS = ("pre-market", "resting-close")         # the second tick runs the next session: not on expiry day
 TIME_STOP_PATHS = ("time-stop", "unsellable", "resting-close", "pre-market")
 OTM_BAND = (0.05, 0.15)                                 # signed (strike − spot)/spot of an OTM pick
@@ -398,11 +398,11 @@ class AlpacaMarket:
     def __init__(self, config: dict, api_key: str, secret_key: str) -> None:
         from clock import LiveClock
         from convexity_data import AlpacaChainProvider
-        from data.alpaca_client import AlpacaClient
+        from data.alpaca_client import AlpacaClient, alpaca_timeout
         from feeds import to_equity_feed, to_option_feed
 
         df = config.get("data_feed", {})
-        self._client = AlpacaClient(api_key, secret_key, paper=True)
+        self._client = AlpacaClient(api_key, secret_key, paper=True, timeout=alpaca_timeout(config))
         self._provider = AlpacaChainProvider(self._client, equity_feed=to_equity_feed(df.get("equity_bars", "iex")),
                                              option_feed=to_option_feed(df.get("option_gate", "indicative")))
         self._monitor_feed = to_option_feed(df.get("option_monitor", "indicative"))
