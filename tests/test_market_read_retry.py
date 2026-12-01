@@ -668,6 +668,16 @@ def test_a_deferral_whose_bid_read_fails_counts_as_sellable(convexity_db):
         is False
 
 
+def test_a_non_numeric_bid_counts_as_sellable_and_never_raises(convexity_db):
+    """The conversion sits inside the guard too: a provider returning a non-numeric bid must not raise out of
+    monitor_positions ("never raises"); unknown sellability errs toward the page."""
+    import monitor
+
+    for bad in ("n/a", object(), [1.0]):
+        q = type("Q", (), {"option_bid": lambda s, c, _b=bad: _b})()
+        assert monitor._sellable({"contract_symbol": "X"}, q, 0.05) is True
+
+
 def test_run_once_resends_after_the_monitor_pass(live, monkeypatch):
     """N3: the re-send runs after the monitor pass, so a stalled Pushover never delays the exits."""
     order = live.seen.setdefault("order", [])

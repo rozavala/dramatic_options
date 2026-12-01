@@ -300,9 +300,9 @@ def _sellable(pos, quote_provider, min_close_bid: float) -> bool:
     errs toward being sent. Never raises."""
     try:
         bid = quote_provider.option_bid(pos["contract_symbol"])
-    except Exception:  # noqa: BLE001 — unknown ⇒ treat as sellable (page rather than stay silent)
+        return bid is not None and float(bid) >= min_close_bid
+    except Exception:  # noqa: BLE001 — unknown (a read error or a non-numeric bid) ⇒ sellable: page, not silence
         return True
-    return bid is not None and float(bid) >= min_close_bid
 
 
 def _exit_position(
