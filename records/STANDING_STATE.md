@@ -458,6 +458,7 @@ The header's absence is itself a signal.
   **Filed 2026-11-18:** #529 (dashboard `market_context` relabel; #462 decision 7).
   **Filed 2026-11-18/19:** #532 (#455 re-print label, before 2027-01-17) · #533 (mark bound; fixed #535) · #534 (the
   RDW #13 journal repair) · #537 (a junk quote below the bound; operator decision).
+  **Filed 2026-11-29 → 12-01:** #552 (closed by #553) · #554 (Alpaca client timeout; draft #557) · #555 (closed by #556) · #558 (market-open read retry; draft #560, stacked on #557) · #561 (the kill-rule page behind the post-council market check; follow-up).
   **Filed 2026-11-22:** #546 (a carry re-selects its contract; SMCI #14 ruled 'let it run', standing rule owed).
   **Closed 2026-11-29:** #462 (the regime series; completed as scoped: the frozen PREREG, the capture via #531, the series and §8 card via #539).
   **2026-11-20/21:** #529 and #532 closed by #539 (with #462's §8 regime card) · #464, #455 and #453 closed as
