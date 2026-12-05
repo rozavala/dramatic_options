@@ -8,6 +8,12 @@ Maintained by CC; updated on every ruling, clock change, staged-PR change, or pe
 The header's absence is itself a signal.
 
 ## Rulings in force
+- **PROD paper rehearsal DONE and PROD returned to INERT 2026-12-05 ~17:35 UTC** (`records/2026-12-05_prod_paper_rehearsal_result.md`):
+  PROD reproduced DEV's deterministic pipeline on every day both ran, with 0 rate-limit lines and 0 failed units on
+  PROD. The one divergence (AG on PROD vs UUUU on DEV) came from DEV's 11-30 Alpaca hang (#554). PROD is back to
+  `PAPER=false`, `FORWARD_ENABLED=false`, `DRY_RUN=true`, `LIVE_TRADING_ENABLED=false`, live pair only, 0 timers,
+  its original DB. **The rehearsal merge hold is lifted.** #466/#463 and #557's venue assumptions still need a
+  separate paper account before T4. The entry below is kept as the arming record.
 - **PROD paper rehearsal ARMED 2026-11-26 ~15:00 UTC (operator's words 2026-11-24 and 2026-11-26; runbook #540).**
   - **The box:** PROD `ab6d309` (#548). Its `.env` has `PAPER=true`, `FORWARD_ENABLED=true`, `DRY_RUN=true` and
     `LIVE_TRADING_ENABLED=false`, the live pair commented out, and **DEV's paper account (…8X2M), shared**. No
