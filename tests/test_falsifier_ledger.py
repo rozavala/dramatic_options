@@ -114,3 +114,19 @@ def test_the_ledger_is_gitignored():
     root = Path(fl.__file__).resolve().parent
     r = subprocess.run(["git", "check-ignore", "-q", "--no-index", "records/falsifier_ledger.csv"], cwd=root)
     assert r.returncode == 0
+
+
+def test_a_name_with_no_cached_bars_is_unmatured_not_a_crash():
+    """#552: the --report CLI resolves outcomes on an OFFLINE cache; a ledger name with no bars (a delisted ATKR on a
+    cold box) must count as not matured, not raise CacheMiss out of the whole report."""
+    from data.cache import CacheMiss
+
+    def outcome_of(r):
+        if r["symbol"] == "ATKR":
+            raise CacheMiss("no cache payload for bars/ATKR")
+        return r["r"]
+
+    rows = [{"symbol": "AAA", "fired": "1", "direction": "bullish", "r": -0.3},
+            {"symbol": "ATKR", "fired": "1", "direction": "bullish", "r": None}]
+    rep = fl.report(rows, outcome_of=outcome_of)
+    assert rep["reads"] == 2 and rep["matured"] == 1
