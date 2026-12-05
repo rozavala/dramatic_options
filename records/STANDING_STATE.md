@@ -8,6 +8,12 @@ Maintained by CC; updated on every ruling, clock change, staged-PR change, or pe
 The header's absence is itself a signal.
 
 ## Rulings in force
+- **PROD paper rehearsal DONE and PROD returned to INERT 2026-12-05 ~17:35 UTC** (`records/2026-12-05_prod_paper_rehearsal_result.md`):
+  PROD reproduced DEV's deterministic pipeline on every day both ran, with 0 rate-limit lines and 0 failed units on
+  PROD. The one divergence (AG on PROD vs UUUU on DEV) came from DEV's 11-30 Alpaca hang (#554). PROD is back to
+  `PAPER=false`, `FORWARD_ENABLED=false`, `DRY_RUN=true`, `LIVE_TRADING_ENABLED=false`, live pair only, 0 timers,
+  its original DB. **The rehearsal merge hold is lifted.** #466/#463 and #557's venue assumptions still need a
+  separate paper account before T4. The entry below is kept as the arming record.
 - **PROD paper rehearsal ARMED 2026-11-26 ~15:00 UTC (operator's words 2026-11-24 and 2026-11-26; runbook #540).**
   - **The box:** PROD `ab6d309` (#548). Its `.env` has `PAPER=true`, `FORWARD_ENABLED=true`, `DRY_RUN=true` and
     `LIVE_TRADING_ENABLED=false`, the live pair commented out, and **DEV's paper account (…8X2M), shared**. No
@@ -452,6 +458,7 @@ The header's absence is itself a signal.
   **Filed 2026-11-18:** #529 (dashboard `market_context` relabel; #462 decision 7).
   **Filed 2026-11-18/19:** #532 (#455 re-print label, before 2027-01-17) · #533 (mark bound; fixed #535) · #534 (the
   RDW #13 journal repair) · #537 (a junk quote below the bound; operator decision).
+  **Filed 2026-11-29 → 12-01:** #552 (closed by #553) · #554 (Alpaca client timeout; draft #557) · #555 (closed by #556) · #558 (market-open read retry; draft #560, stacked on #557) · #561 (the kill-rule page behind the post-council market check; follow-up).
   **Filed 2026-11-22:** #546 (a carry re-selects its contract; SMCI #14 ruled 'let it run', standing rule owed).
   **Closed 2026-11-29:** #462 (the regime series; completed as scoped: the frozen PREREG, the capture via #531, the series and §8 card via #539).
   **2026-11-20/21:** #529 and #532 closed by #539 (with #462's §8 regime card) · #464, #455 and #453 closed as
