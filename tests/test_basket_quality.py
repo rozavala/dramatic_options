@@ -251,3 +251,17 @@ def test_caveats_present_and_report_not_gate(convexity_db):
     joined = " ".join(rep["caveats"])
     assert "REPORT-NOT-GATE" in joined and "3B" in joined and "basket != cluster" in joined
     assert rep["schema_note"].startswith("report-not-gate")
+
+
+def test_one_uncached_sentinel_leaves_the_rest_of_the_report_standing(convexity_db):
+    """#552: a sentinel or control with NO cached bars (a delisted name like ATKR on a cold-cache box) must count
+    as unresolved, not raise CacheMiss out of the whole report (the no-fetch market never fetches)."""
+    conn = convexity_db
+    _seed(conn, symbol="AAA", basket="alpha", discovered_at=OLD)                 # cached: resolves
+    _seed(conn, symbol="BBB", basket="alpha", discovered_at=OLD)                 # NO bars anywhere
+    _seed(conn, symbol="DDD", basket="beta", kind="control", discovered_at=OLD)  # NO bars anywhere
+    rep = bq.basket_quality_report(conn, _config(), AS_OF, _market({s: _flat() for s in ("AAA", "CCC", "SPY")}))
+    assert "alpha" in rep["baskets"] and "beta" in rep["baskets"]
+    assert rep["baskets"]["alpha"]["current_snapshot"]["data_dead"] == 1     # BBB: no bars, counted, not raised
+    assert all(v["resolved"] == 0 for v in rep["control_baseline"].values())   # the uncached control: unresolved,
+    # never fabricated (#552)
