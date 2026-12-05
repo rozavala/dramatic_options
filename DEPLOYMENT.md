@@ -58,9 +58,11 @@ go-live act**: it arms the weekly scan, and the surfaced sentinels then trigger 
 *council* LLM spend on the live book at the next L1.
 
 **Hang detection.** Each oneshot has `TimeoutStartSec=` (L0 900s / L1 1800s / L2 180s) — a stalled
-LLM/broker call is killed → non-zero exit → `OnFailure` → page. The three **soft, exit-0**
-conditions `OnFailure` cannot catch (kill-rule trip, fail-closed council, cost-cap trip) page
-**in-app** from the orchestrator via `notify.py`.
+LLM/broker call is killed → non-zero exit → `OnFailure` → page. The **soft, exit-0**
+conditions `OnFailure` cannot catch page **in-app** via `notify.py`: among them a kill-rule trip,
+a fail-closed council, a cost-cap trip, and a market-state read that failed twice (#558: ENTRIES
+DROPPED after the council, ENTRIES SKIPPED at the L1's cycle start, EXIT DEFERRED on any tick; once
+per ET day each, re-sent by the next run if undelivered).
 
 ## The four operational flags (orthogonal)
 

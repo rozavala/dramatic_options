@@ -2,9 +2,11 @@
 
 Two call paths, one sender:
 
-  • **In-app** (orchestrator): the three soft, exit-0 conditions that systemd ``OnFailure``
-    can NEVER catch because the process exits cleanly — a kill-rule trip, a fail-closed
-    council, a cost-cap trip. ``send()`` is imported and called directly.
+  • **In-app** (orchestrator, monitor and the other lanes): the soft, exit-0 conditions that
+    systemd ``OnFailure`` can NEVER catch because the process exits cleanly — among them a
+    kill-rule trip, a fail-closed council, a cost-cap trip, and (#558) a market-state read that
+    failed twice and cost entries or held exits (ENTRIES DROPPED / ENTRIES SKIPPED / EXIT
+    DEFERRED). ``send()`` is imported and called directly.
   • **systemd ``OnFailure``** (the ``dramatic-options-notify@.service`` template): a hard,
     NON-zero exit (no creds, broker unreachable, a hang killed by ``TimeoutStartSec``). The
     unit runs ``python notify.py --systemd-failure <failed-unit>``.

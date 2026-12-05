@@ -123,6 +123,12 @@ def min_close_bid_of(config: dict) -> float:
     return float(config.get("convexity_exits", {}).get("min_close_bid", DEFAULT_MIN_CLOSE_BID))
 
 
+def bid_clears_floor(bid, min_close_bid: float) -> bool:
+    """The one sellability test (#537; #558 reuses it): a bid present and at/above ``min_close_bid``. A non-numeric
+    bid raises (``float``); each caller decides what an error means."""
+    return bid is not None and float(bid) >= min_close_bid
+
+
 def sellable_bid(pos, quote_provider, *, book: str, mid: float, min_close_bid: float) -> bool:
     """#537: True when the quote that triggered ``pos``'s profit-take has a sellable bid (≥ ``min_close_bid``), else
     False (logged).
@@ -136,7 +142,7 @@ def sellable_bid(pos, quote_provider, *, book: str, mid: float, min_close_bid: f
     except Exception as e:  # noqa: BLE001 — a bid we cannot read is not a sellable bid
         log.warning("%s bid read failed #%s %s: %s", book, pos["id"], contract, e)
         bid = None
-    if bid is not None and float(bid) >= min_close_bid:
+    if bid_clears_floor(bid, min_close_bid):
         return True
     leg = "long-leg " if verticals.is_vertical(pos) else ""
     log.warning("%s profit-take NOT acted on #%s %s: mark %.2f triggered it but the %sbid %s is below min_close_bid "

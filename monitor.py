@@ -24,7 +24,7 @@ from broker import CLIENT_ORDER_ID_PREFIX, guard_found_order, make_client_order_
 from clock import Clock, et_date
 from convexity_data import QuoteProvider
 from council import scoring
-from mark_bound import DEFAULT_MIN_CLOSE_BID, BoundedMarker, sellable_bid
+from mark_bound import BoundedMarker, bid_clears_floor, min_close_bid_of, sellable_bid
 from options_tradability import parse_osi
 
 log = logging.getLogger("monitor")
@@ -124,6 +124,8 @@ class MonitorResult:
     profit_taken: int = 0
     time_stopped: int = 0
     deferred: int = 0         # mark-only (#451): a triggered exit left open for the next open-market tick
+    deferred_sellable: int = 0   # of ``deferred``: those with a bid at/above min_close_bid (could have sold; #558)
+    mark_only_cause: str = "market closed"   # why this pass is mark-only, for the deferral log (#558)
     orphaned: int = 0         # §3c (#444): a triggered exit with no sellable bid, left OPEN and tagged orphaned
     pt_unsellable_bid: int = 0   # #537: a profit-take triggered with its bid under min_close_bid, not acted on (open)
     unmarked: int = 0
@@ -167,6 +169,7 @@ def monitor_positions(
     broker=None,
     dry_run: bool = True,
     mark_only: bool = False,
+    mark_only_cause: str = "market closed",
 ) -> MonitorResult:
     """Mark + apply exits to every open position. Returns a MonitorResult.
 
@@ -185,21 +188,25 @@ def monitor_positions(
     sold, so booking one would close the journal row while the contract stays at the broker. Each is logged as
     deferred and stays open; the next open-market tick re-evaluates it through the normal path (a real sell if it
     still triggers and is sellable; left open as ``orphaned`` if its bid is below ``min_close_bid``).
+    ``mark_only_cause`` is what each deferral logs as the reason: "market closed", or (#558) "market-state read
+    FAILED" when the orchestrator could not read the market state.
 
     A profit-take needs a sellable bid (#537, ``mark_bound.sellable_bid``: bid ≥ ``min_close_bid``; a vertical's long
     leg): one that triggers on an unsellable quote is not acted on that tick (counted ``pt_unsellable_bid``; no sell,
     no orphan tag) and is re-evaluated next tick. It applies in every mode (real submit, DRY_RUN, mark-only) and in
     every null book. A triggered TIME-STOP with no sellable bid is still orphaned (§3c, #444).
+    So a deferred profit-take has already passed ``sellable_bid`` and counts in ``deferred_sellable`` (#558); a
+    deferred time-stop counts there when its bid clears the same floor (``mark_bound.bid_clears_floor``).
     """
     exits = config.get("convexity_exits", {})
     profit_mult = float(exits.get("profit_take_multiple", 4.0))
     time_stop_dte = int(exits.get("time_stop_dte", 21))
-    min_close_bid = float(exits.get("min_close_bid", DEFAULT_MIN_CLOSE_BID))
+    min_close_bid = min_close_bid_of(config)
     conv_map = config.get("council", {}).get("conviction_to_prob")
     now = clock.now()
     today = et_date(now)  # the ET trading date, not the UTC date (#480)
     as_of_iso = now.isoformat()
-    res = MonitorResult()
+    res = MonitorResult(mark_only_cause=mark_only_cause)
     real_submit = broker is not None and not dry_run and not mark_only
     marker = BoundedMarker(quote_provider, underlying_price_of, book="real")   # #533: no mark above its bound
 
@@ -262,8 +269,8 @@ def monitor_positions(
             if not sellable_bid(pos, quote_provider, book="real", mid=mid, min_close_bid=min_close_bid):
                 res.pt_unsellable_bid += 1
                 continue
-            if mark_only:
-                _defer(res, pos, f"profit_take_{profit_mult:g}x")
+            if mark_only:   # it passed sellable_bid just above, so it could have sold (#558)
+                _defer(res, pos, f"profit_take_{profit_mult:g}x", sellable=True)
                 continue
             _exit_position(conn, pos, mid=mid, entry_pc=entry_pc, contracts=contracts,
                            reason=f"profit_take_{profit_mult:g}x", real_submit=real_submit,
@@ -275,7 +282,8 @@ def monitor_positions(
         # 4. Time-stop: close when ≤ time_stop_dte days to expiry (avoid the theta/gamma endgame).
         if dte is not None and dte <= time_stop_dte:
             if mark_only:
-                _defer(res, pos, f"time_stop_{time_stop_dte}dte")
+                _defer(res, pos, f"time_stop_{time_stop_dte}dte",
+                       sellable=_sellable(pos, quote_provider, min_close_bid))
                 continue
             _exit_position(conn, pos, mid=mid, entry_pc=entry_pc, contracts=contracts,
                            reason=f"time_stop_{time_stop_dte}dte", real_submit=real_submit,
@@ -286,11 +294,27 @@ def monitor_positions(
     return res
 
 
-def _defer(res, pos, reason: str) -> None:
-    """Mark-only (#451): a triggered exit on a closed-market tick is left open, never booked without a sale."""
+def _defer(res, pos, reason: str, *, sellable: bool = True) -> None:
+    """Mark-only (#451): a triggered exit on a closed-market tick is left open, never booked without a sale.
+    ``sellable`` (#558): whether its bid would have let it sell, counted in ``res.deferred_sellable``."""
     res.deferred += 1
-    log.info("EXIT DEFERRED #%d %s (%s): market closed (mark-only) — left open; the next open-market tick "
-             "re-evaluates it", int(pos["id"]), pos["contract_symbol"], reason)
+    if sellable:
+        res.deferred_sellable += 1
+    log.info("EXIT DEFERRED #%d %s (%s): %s (mark-only)%s — left open; the next open-market tick re-evaluates it",
+             int(pos["id"]), pos["contract_symbol"], reason, res.mark_only_cause,
+             "" if sellable else " [no sellable bid]")
+
+
+def _sellable(pos, quote_provider, min_close_bid: float) -> bool:
+    """Whether a held TIME-STOP could have sold (#558 review N2), for the ``deferred_sellable`` page count only: the
+    (long-leg) bid clears ``min_close_bid`` by ``mark_bound.bid_clears_floor``, the one test #537's ``sellable_bid``
+    applies and the first the open-market exit applies (``_exit_position`` / ``_exit_vertical``). Read from the quote
+    the mark just pulled (the Alpaca provider caches the chain per underlying). An error counts as sellable, so the
+    page errs toward being sent; that reading never reaches an exit decision. Never raises."""
+    try:
+        return bid_clears_floor(quote_provider.option_bid(pos["contract_symbol"]), min_close_bid)
+    except Exception:  # noqa: BLE001 — unknown (a read error or a non-numeric bid) ⇒ sellable: page, not silence
+        return True
 
 
 def _exit_position(

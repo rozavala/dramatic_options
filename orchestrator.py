@@ -22,8 +22,11 @@ import logging
 import os
 import sys
 import tempfile
+from collections.abc import Callable
+from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
+from typing import TypeVar
 
 import backfill
 import cheapness_watch
@@ -69,6 +72,7 @@ from state import append_run_note, get_db, record_run
 from themes import active_themes, load_themes
 
 log = logging.getLogger("orchestrator")
+_T = TypeVar("_T")
 # Both spellings of the repo dir: record.pathname is the code's co_filename, which keeps a symlinked path unresolved
 # (a script run through a symlinked checkout), while the modules' own paths may be resolved.
 _REPO_DIRS = tuple({str(Path(__file__).resolve().parent) + os.sep, os.path.dirname(os.path.abspath(__file__)) + os.sep})
@@ -351,17 +355,23 @@ def _select_broker(config: dict, *, is_live: bool, api_key: str, secret_key: str
     return AlpacaPaperBroker(api_key, secret_key, dry_run=dry_run, equity=equity, timeout=timeout)
 
 
-def _read_opening_equity(client) -> float:  # noqa: ANN001 — AlpacaClient, duck-typed
-    """The cycle's first broker read, retried ONCE after a timeout or connection error (#554): one stalled
-    connection must not cost the day's council. A second failure, or any other error (auth, API), propagates to
-    the caller's fail-closed exit unchanged. Reads only — an order submit is never retried."""
+def _read_once_more_on_transport_error(read: Callable[[], _T], what: str) -> _T:
+    """``read()``, retried ONCE after a timeout or connection error (#554, #558). A second failure, or any other
+    error (auth, API, a bug), propagates to the caller unchanged. For READS only — an order submit is never
+    retried."""
     import requests
 
     try:
-        return client.get_equity()
+        return read()
     except (requests.exceptions.Timeout, requests.exceptions.ConnectionError) as e:
-        log.warning("Alpaca equity read failed (%s: %s) — retrying once", type(e).__name__, e)
-        return client.get_equity()
+        log.warning("Alpaca %s read failed (%s: %s) — retrying once", what, type(e).__name__, e)
+        return read()
+
+
+def _read_opening_equity(client) -> float:  # noqa: ANN001 — AlpacaClient, duck-typed
+    """The cycle's first broker read, retried once on a transport error (#554): one stalled connection must not
+    cost the day's council. Anything else propagates to the caller's fail-closed exit unchanged."""
+    return _read_once_more_on_transport_error(client.get_equity, "equity")
 
 
 def _newest_periodic_lookup(cache, edgar_client, now):
@@ -462,19 +472,204 @@ def _build_framer_router(config: dict, *, demo: bool, disc: dict):
         return None
 
 
-def _safe_market_open(clock: Clock) -> bool:
-    """``clock.is_market_open()`` wrapped FAIL-CLOSED (PR2 R5).
+@dataclass(frozen=True)
+class MarketRead:
+    """One market-state read (#558). Only ``open`` permits a real submit; a genuine close and a failed read both
+    block (fail-closed). ``failed`` tells them apart, so a read failure can be paged and noted while a genuine close
+    stays silent. ``bool()`` is ``open``: a caller that tests the value as a bool still fails closed on an error."""
 
-    The market-state call hits the broker/network; any error (outage, partial failure) must
-    NOT be read as "open". Returning False means: no new entries, and the monitor runs
-    mark-only (no real SELL_TO_CLOSE, and no exit booked without one) — we never act on an
-    unconfirmed market state.
+    open: bool
+    error: str = ""   # "<ExceptionType>: <message>" when the read failed (open is then False), else ""
+
+    @property
+    def failed(self) -> bool:
+        return bool(self.error)
+
+    @property
+    def mark_only_cause(self) -> str:
+        """What a mark-only monitor pass logs as the cause of each deferral (#558)."""
+        return "market-state read FAILED" if self.failed else "market closed"
+
+    def __bool__(self) -> bool:
+        return self.open
+
+
+def _safe_market_open(clock: Clock) -> MarketRead:
+    """``clock.is_market_open()`` wrapped FAIL-CLOSED (PR2 R5), read once more after a transport error (#558).
+
+    The market-state call hits the broker/network; any error (outage, partial failure) must NOT be read as "open".
+    A closed read means: no new entries, and the monitor runs mark-only (no real SELL_TO_CLOSE, and no exit booked
+    without one) — we never act on an unconfirmed market state. A timeout or connection error is retried once, as
+    the opening equity read is (#554); a second failure, or any other error, returns a ``failed`` closed read. A
+    genuine ``False`` (the market really closed) is never retried.
     """
     try:
-        return bool(clock.is_market_open())
+        return MarketRead(open=bool(_read_once_more_on_transport_error(clock.is_market_open, "market-state")))
     except Exception as e:  # noqa: BLE001 — fail-closed: unknown ⇒ treat as closed
         log.warning("market-state check failed (%s) — treating market as CLOSED (fail-closed).", e)
-        return False
+        return MarketRead(open=False, error=_short_error(e))
+
+
+_ERROR_CAP = 200
+
+
+def _short_error(e: BaseException) -> str:
+    """``<ExceptionType>: <message>`` fit for a run note and a page (#558 review N1): whitespace collapsed, no "·"
+    (the run note's segment separator, which the page debounce splits on), at most ``_ERROR_CAP`` characters. A
+    503 from Alpaca can carry a multi-KB HTML body; the journal WARNING above keeps the full text."""
+    text = " ".join(f"{type(e).__name__}: {e}".replace("·", "-").split())
+    return text if len(text) <= _ERROR_CAP else text[:_ERROR_CAP - 1] + "…"
+
+
+ENTRIES_DROPPED_PAGE = "ENTRIES DROPPED — market-state read failed after the council"
+_DROPPED_NOTE = "entries DROPPED: market-state read failed after the council"
+ENTRIES_SKIPPED_PAGE = "ENTRIES SKIPPED — market-state read failed at cycle start"
+_SKIPPED_NOTE = "market_read: FAILED at cycle start"
+EXIT_DEFERRED_PAGE = "EXIT DEFERRED — market-state read failed"
+_DEFERRED_NOTE = "exits DEFERRED: market-state read failed"
+# Each kind's run-note prefix (its once-per-ET-day debounce key) → its page title.
+_READ_FAILURE_PAGES = {_DROPPED_NOTE: ENTRIES_DROPPED_PAGE, _SKIPPED_NOTE: ENTRIES_SKIPPED_PAGE,
+                       _DEFERRED_NOTE: EXIT_DEFERRED_PAGE}
+_UNDELIVERED = "page NOT delivered"
+
+
+def _read_failure_status(conn, note: str, today: str) -> tuple[bool, tuple[int, str] | None]:  # noqa: ANN001
+    """For one page kind on one ET day: ``(paged, undelivered)``. ``paged`` is True once a run note of that kind says
+    ``paged <today>``; ``undelivered`` is the newest ``(run_id, note segment)`` that says ``page NOT delivered
+    <today>``, or None. Read segment by segment, since one run's note can hold two kinds."""
+    paged, undelivered = False, None
+    rows = conn.execute("SELECT id, note FROM runs WHERE note LIKE ? ORDER BY id DESC LIMIT 200",
+                        (f"%{note}%",)).fetchall()
+    for row in rows:
+        for seg in (row["note"] or "").split(" · "):
+            seg = seg.strip()
+            if not seg.startswith(note):
+                continue
+            if seg.endswith((f"paged {today}", f"paged {today} earlier")):
+                paged = True
+            elif seg.endswith(f"{_UNDELIVERED} {today}") and undelivered is None:
+                undelivered = (int(row["id"]), seg)
+    return paged, undelivered
+
+
+def _page_read_failure_once(conn, run_id: int, now: datetime, *, note: str, title: str, detail: str,  # noqa: ANN001
+                            message: str) -> None:
+    """#558: a FAILED market read (not a genuine close) cost entries or held exits. Page ``title`` once per ET day
+    for this kind and record it in the run's note: ``<note> (<detail>); paged <ET date>``. The debounce is that
+    note: ``paged`` is written only after a DELIVERED page (as ``monitor._page_once`` since #479); an undelivered
+    one is noted ``page NOT delivered <ET date>`` and re-sent by the next run that day
+    (``_resend_undelivered_read_pages``). Never raises: paging and the note never break the cycle."""
+    from clock import et_date
+
+    today = et_date(now).isoformat()
+    try:
+        already, _ = _read_failure_status(conn, note, today)
+        delivered = already or notify.send(title, message, priority=1)
+        tail = (f"paged {today} earlier" if already
+                else f"paged {today}" if delivered else f"{_UNDELIVERED} {today}")
+        append_run_note(conn, run_id, f"{note} ({detail}); {tail}")
+    except Exception as e:  # noqa: BLE001 — paging and the note never break the cycle
+        log.warning("market-read failure page/note failed (non-fatal) for %r: %s: %s", title, type(e).__name__, e)
+
+
+def _resend_undelivered_read_pages(conn, run_id: int, now: datetime) -> int:  # noqa: ANN001
+    """#558 review F2: a read-failure page that was NOT delivered is re-sent by a later run the same ET day (the L2
+    ticks, every 30 min), whatever that run itself reads, until one is delivered. Stamps this run's note ``paged``
+    on delivery, so the kind is not re-paged that day. Returns the number re-sent. Never raises."""
+    from clock import et_date
+
+    today = et_date(now).isoformat()
+    resent = 0
+    for note, title in _READ_FAILURE_PAGES.items():
+        try:
+            paged, undelivered = _read_failure_status(conn, note, today)
+            if paged or undelivered is None or undelivered[0] == run_id:   # this run's own page: it just tried
+                continue
+            orig, seg = undelivered
+            if not notify.send(title, f"Run #{orig}: {seg}. Re-sent by run #{run_id}: the first page was not "
+                                      "delivered.", priority=1):
+                log.warning("re-send of run #%d's %r page not delivered — retried next run", orig, title)
+                continue
+            append_run_note(conn, run_id, f"{note} (re-sent run #{orig}'s page); paged {today}")
+            resent += 1
+        except Exception as e:  # noqa: BLE001 — paging never breaks the cycle
+            log.warning("re-send of %r failed (non-fatal): %s: %s", title, type(e).__name__, e)
+    return resent
+
+
+def _on_cycle_start_read_failure(conn, run_id: int, read: MarketRead, now: datetime, *,  # noqa: ANN001
+                                 entry_cycle: bool) -> None:
+    """#558: the cycle-start market read failed twice, so this tick runs mark-only (no exit sold) with no entries.
+    A WARNING and a run note always. On an entry cycle (the L1: not ``--monitor``, not demo, FORWARD_ENABLED) it
+    also skips the day's entries before the council, so it is paged once per ET day (ENTRIES SKIPPED). An L2
+    ``--monitor`` tick is not paged for this: its only entries are carry-over attempts (``execution.carry_unfilled``),
+    which wait for the next tick (30 min), which re-reads. A triggered exit it held is paged separately (EXIT
+    DEFERRED, after the monitor pass)."""
+    log.warning("market-state read FAILED at cycle start (%s) — mark-only, no entries this tick; the next tick "
+                "(30 min) re-reads.", read.error)
+    if entry_cycle:
+        _page_read_failure_once(
+            conn, run_id, now, note=_SKIPPED_NOTE, title=ENTRIES_SKIPPED_PAGE, detail=read.error,
+            message=f"Run #{run_id}: the market-state read failed at cycle start ({read.error}), before the council. "
+                    "No entries this cycle (fail-closed), and the L1's 15:45 monitor pass ran mark-only (no exit "
+                    "sold). The L1 runs once a day.")
+        return
+    try:
+        append_run_note(conn, run_id, f"{_SKIPPED_NOTE} ({read.error}) — mark-only, no entries")
+    except Exception as e:  # noqa: BLE001 — the note is best-effort
+        log.warning("cycle-start read-failure note failed (non-fatal): %s: %s", type(e).__name__, e)
+
+
+def _page_exits_deferred(conn, run_id: int, read: MarketRead, mres, now: datetime) -> None:  # noqa: ANN001
+    """#558 review F1: a tick whose market read FAILED ran mark-only, so its triggered exits were held open instead
+    of sold. If the mark falls back before a tick reads the market, that sale never happens: page it once per ET
+    day. Only exits that could have SOLD count (``mres.deferred_sellable``, review N2): an unsellable time-stop
+    re-triggers every tick until expiry, and must not spend the day's page before a real profit-take is held. A
+    genuine close, or nothing sellable held, is not paged."""
+    deferred = int(getattr(mres, "deferred_sellable", 0) or 0)
+    if not read.failed or deferred <= 0:
+        return
+    _page_read_failure_once(
+        conn, run_id, now, note=_DEFERRED_NOTE, title=f"{EXIT_DEFERRED_PAGE} ({deferred} exit(s) held)",
+        detail=f"{deferred} exit(s) held; {read.error}",
+        message=f"Run #{run_id}: the market-state read failed ({read.error}), so {deferred} sellable triggered "
+                "exit(s) were held open, not sold (mark-only). The next tick re-reads; if the mark falls back first, the exit "
+                "will not fire.")
+
+
+def _confirm_open_after_council(conn, run_id: int, clock: Clock, *, demo: bool,  # noqa: ANN001
+                                themes: list | None) -> bool:
+    """The post-council re-check (PR2 R7): True only if the market reads OPEN right before the entries submit. demo
+    always proceeds (its FixedClock reads closed). A genuine close is a WARNING, as before. A FAILED read (#558:
+    read twice) is an ERROR; it drops the themes the council just approved, so it is paged once per ET day
+    (ENTRIES DROPPED) with their count and noted on the run. ``themes == []`` (the kill state, a cost cap, a
+    fail-closed council, or no survivors) had nothing to drop and is not paged: those paths page on their own.
+    ``themes is None`` (council off) drops the themes.json pass and is paged."""
+    if demo:
+        return True
+    read = _safe_market_open(clock)
+    if read.open:
+        return True
+    if not read.failed:
+        log.warning("Market closed after the council ran — no entries submitted this cycle.")
+    elif themes == []:
+        log.warning("Market-state read FAILED after the council ran (%s) — no themes were pending; nothing "
+                    "dropped.", read.error)
+        try:   # review N4: not paged (nothing dropped), but the run still records the failed read
+            append_run_note(conn, run_id, f"market_read: FAILED after the council ({read.error}) — no themes "
+                                          "pending, nothing dropped")
+        except Exception as e:  # noqa: BLE001 — the note is best-effort
+            log.warning("post-council read-failure note failed (non-fatal): %s: %s", type(e).__name__, e)
+    else:
+        dropped = "themes.json (council off)" if themes is None else f"{len(themes)} council-approved theme(s)"
+        log.error("Market-state read FAILED after the council ran (%s) — fail-closed: %s dropped, no entries "
+                  "submitted this cycle.", read.error, dropped)
+        _page_read_failure_once(
+            conn, run_id, clock.now(), note=_DROPPED_NOTE, title=ENTRIES_DROPPED_PAGE,
+            detail=f"{dropped}; {read.error}",
+            message=f"Run #{run_id}: the entry pass was ready with {dropped}, then the market-state read failed "
+                    f"({read.error}). None were submitted (fail-closed); the L1 runs once a day.")
+    return False
 
 
 def monitor_mode(*, dry_run: bool, market_open: bool, demo: bool) -> tuple[bool, bool]:
@@ -491,7 +686,8 @@ def monitor_mode(*, dry_run: bool, market_open: bool, demo: bool) -> tuple[bool,
     return True, not dry_run and not demo
 
 
-def entries_allowed(*, forward_enabled: bool, market_open: bool, demo: bool) -> tuple[bool, str]:
+def entries_allowed(*, forward_enabled: bool, market_open: bool, demo: bool,
+                    market_read_failed: bool = False) -> tuple[bool, str]:
     """Whether to evaluate NEW entries this cycle (PR2 §B). Pure → unit-testable.
 
     Order matters: ``demo`` always evaluates (the offline experiment must run regardless of
@@ -505,6 +701,8 @@ def entries_allowed(*, forward_enabled: bool, market_open: bool, demo: bool) -> 
     if not forward_enabled:
         return False, "FORWARD_ENABLED=false — env is installed-but-inert; no entries."
     if not market_open:
+        if market_read_failed:   # #558: say what happened — an unconfirmed state, not a closed market
+            return False, "market-state read failed (fail-closed) — no entries, no LLM spend."
         return False, "market closed (holiday/half-day/after-hours) — no entries, no LLM spend."
     return True, "ok"
 
@@ -982,7 +1180,12 @@ def run_once(cli_live: bool = False, demo: bool = False, monitor_only: bool = Fa
 
         # Market state, checked ONCE per cycle, FAIL-CLOSED (PR2 R5). Gates both the monitor's
         # real submits (below) and the entry path (§2). Unknown/error ⇒ treated as closed.
-        market_open = _safe_market_open(clock)
+        market_read = _safe_market_open(clock)
+        market_open = market_read.open
+        if market_read.failed:   # #558: read twice and failed — on the L1 this skips the day's entries (paged)
+            _on_cycle_start_read_failure(
+                conn, run_id, market_read, clock.now(),
+                entry_cycle=not monitor_only and not demo and bool(config.get("forward_enabled", False)))
 
         # 1. Monitor pass — reconcile pending real orders, then mark + fire exits.
         #    When the market is CLOSED the monitor runs MARK-ONLY (monitor_mode): dry_run is forced
@@ -998,6 +1201,7 @@ def run_once(cli_live: bool = False, demo: bool = False, monitor_only: bool = Fa
             conn=conn, clock=clock, quote_provider=quote_provider, config=config,
             underlying_price_of=provider.underlying_price, broker=broker,
             dry_run=monitor_dry_run, mark_only=mark_only,
+            mark_only_cause=market_read.mark_only_cause,
         )
         log.info(
             "Monitor: marked=%d closed=%d (expiry=%d profit=%d time=%d) deferred=%d orphaned=%d pt_unsellable_bid=%d "
@@ -1005,6 +1209,12 @@ def run_once(cli_live: bool = False, demo: bool = False, monitor_only: bool = Fa
             mres.marked, mres.closed, mres.expired, mres.profit_taken, mres.time_stopped,
             mres.deferred, mres.orphaned, mres.pt_unsellable_bid, mres.unmarked, mres.realized_pnl,
         )
+        if not demo:
+            # #558 F1/N2: sellable exits held by a FAILED read (not a close) page once per ET day. Then (F2/N3) re-send
+            # a read-failure page an earlier run today could not deliver — after the monitor pass, so a stalled
+            # Pushover never delays the exits.
+            _page_exits_deferred(conn, run_id, market_read, mres, clock.now())
+            _resend_undelivered_read_pages(conn, run_id, clock.now())
 
         # 1b. Brain-off NULL shadow book (T3 PR3b) — mark + exit the simulated control book alongside
         #     the real monitor, every cycle. FAIL-SOFT: a measurement-control bug must never halt the
@@ -1091,7 +1301,7 @@ def run_once(cli_live: bool = False, demo: bool = False, monitor_only: bool = Fa
         if not monitor_only:
             allowed, why = entries_allowed(
                 forward_enabled=bool(config.get("forward_enabled", False)),
-                market_open=market_open, demo=demo,
+                market_open=market_open, demo=demo, market_read_failed=market_read.failed,
             )
             if not allowed:
                 log.info("Entries skipped: %s", why)
@@ -1207,9 +1417,7 @@ def run_once(cli_live: bool = False, demo: bool = False, monitor_only: bool = Fa
                 # Post-council re-check (PR2 R7): the council can take minutes; re-confirm the
                 # market is still open immediately before submitting so "no entry outside RTH"
                 # is literally true, not merely bounded by TimeoutStartSec. demo always proceeds.
-                if not demo and not _safe_market_open(clock):
-                    log.warning("Market closed after the council ran — no entries submitted this cycle.")
-                else:
+                if _confirm_open_after_council(conn, run_id, clock, demo=demo, themes=themes):
                     result = run_paper_cycle(
                         config=config, conn=conn, clock=clock, provider=provider, broker=broker,
                         themes=themes, run_id=run_id, chain_cache=chain_cache,
