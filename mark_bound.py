@@ -124,8 +124,9 @@ def min_close_bid_of(config: dict) -> float:
 
 
 def bid_clears_floor(bid, min_close_bid: float) -> bool:
-    """The one sellability test (#537; #558 reuses it): a bid present and at/above ``min_close_bid``. A non-numeric
-    bid raises (``float``); each caller decides what an error means."""
+    """The one sellability test (#537; #558 reuses it; #563 routes both real exit paths through it): a bid present
+    and at/above ``min_close_bid``. A NaN bid never clears (every comparison with NaN is False). A non-numeric bid
+    raises (``float``); each caller decides what an error means."""
     return bid is not None and float(bid) >= min_close_bid
 
 
@@ -133,16 +134,17 @@ def sellable_bid(pos, quote_provider, *, book: str, mid: float, min_close_bid: f
     """#537: True when the quote that triggered ``pos``'s profit-take has a sellable bid (≥ ``min_close_bid``), else
     False (logged).
 
-    The bid read is the single leg's, or a vertical's long leg's. A missing bid, a bid under the floor or a failing bid
-    read is not sellable, so the profit-take waits (fail-closed: the rule only ever withholds an exit, never makes
-    one)."""
+    The bid read is the single leg's, or a vertical's long leg's. A missing bid, a bid under the floor, a failing bid
+    read or a non-numeric bid (#563) is not sellable, so the profit-take waits (fail-closed: the rule only ever
+    withholds an exit, never makes one). Never raises."""
     contract = pos["contract_symbol"]
     try:
         bid = quote_provider.option_bid(contract)
-    except Exception as e:  # noqa: BLE001 — a bid we cannot read is not a sellable bid
+        clears = bid_clears_floor(bid, min_close_bid)   # its float() is inside the guard (#563)
+    except Exception as e:  # noqa: BLE001 — a bid we cannot read, or cannot read as a number, is not a sellable bid
         log.warning("%s bid read failed #%s %s: %s", book, pos["id"], contract, e)
-        bid = None
-    if bid_clears_floor(bid, min_close_bid):
+        bid, clears = None, False
+    if clears:
         return True
     leg = "long-leg " if verticals.is_vertical(pos) else ""
     log.warning("%s profit-take NOT acted on #%s %s: mark %.2f triggered it but the %sbid %s is below min_close_bid "

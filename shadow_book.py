@@ -313,7 +313,7 @@ def _intrinsic_value(kind: str, strike: float, underlying_price: float | None) -
 
 def mark_shadow_positions(
     *, conn, clock: Clock, quote_provider: QuoteProvider, config: dict, underlying_price_of=None,
-    mark_only: bool = False,
+    mark_only: bool = False, mark_only_cause: str = "market closed",
 ) -> ShadowMonitorResult:
     """Mark + apply the SAME deterministic exits (profit-take / time-stop / expiry) to the shadow book.
 
@@ -324,7 +324,8 @@ def mark_shadow_positions(
     ``mark_only`` (#477; PREREG_FIXED_BASKET_NULL conformance note 2026-11-18): the orchestrator passes the real
     monitor's own #451 decision (``orchestrator.monitor_mode``: a closed or unconfirmed market outside DRY_RUN), so
     the null book counts the same ticks as the real book — it marks and settles expiry, but a triggered profit-take
-    or time-stop is left open (counted as deferred) for the next open-market tick.
+    or time-stop is left open (counted as deferred) for the next open-market tick. ``mark_only_cause`` is what each
+    deferral logs as the reason, the real book's own (#563; ``orchestrator.MarketRead.mark_only_cause``).
 
     A profit-take needs a sellable bid (#537, ``mark_bound.sellable_bid``: bid ≥ ``convexity_exits.min_close_bid``):
     one triggered on an unsellable quote is not booked that tick (counted ``pt_unsellable_bid``, row left open) — the
@@ -387,7 +388,7 @@ def mark_shadow_positions(
                 res.pt_unsellable_bid += 1
                 continue
             if mark_only:
-                _defer(res, pos, f"profit_take_{profit_mult:g}x")
+                _defer(res, pos, f"profit_take_{profit_mult:g}x", mark_only_cause)
                 continue
             _close(conn, pid, exit_price=mid, entry_pc=entry_pc, contracts=contracts,
                    total_premium=total_premium, reason=f"profit_take_{profit_mult:g}x", as_of=as_of_iso)
@@ -396,7 +397,7 @@ def mark_shadow_positions(
             continue
         if dte is not None and dte <= time_stop_dte:
             if mark_only:
-                _defer(res, pos, f"time_stop_{time_stop_dte}dte")
+                _defer(res, pos, f"time_stop_{time_stop_dte}dte", mark_only_cause)
                 continue
             _close(conn, pid, exit_price=mid, entry_pc=entry_pc, contracts=contracts,
                    total_premium=total_premium, reason=f"time_stop_{time_stop_dte}dte", as_of=as_of_iso)
@@ -405,12 +406,14 @@ def mark_shadow_positions(
     return res
 
 
-def _defer(res, pos, reason: str) -> None:
+def _defer(res, pos, reason: str, cause: str) -> None:
     """Mark-only (#477): a null-book exit that triggers on a closed-market tick waits for an open one, as the real
-    book's does (#451) — so the null books never book a closed-tick mark the real book could not sell at."""
+    book's does (#451) — so the null books never book a closed-tick mark the real book could not sell at.
+    ``cause`` is why the tick is mark-only, as the real book logs it (#558/#563): "market closed" or "market-state
+    read FAILED"."""
     res.deferred += 1
-    log.info("Shadow(null) exit deferred #%d %s (%s): market closed (mark-only) — left open",
-             int(pos["id"]), pos["contract_symbol"], reason)
+    log.info("Shadow(null) exit deferred #%d %s (%s): %s (mark-only) — left open",
+             int(pos["id"]), pos["contract_symbol"], reason, cause)
 
 
 def _close(conn, pid, *, exit_price, entry_pc, contracts, total_premium, reason, as_of) -> None:

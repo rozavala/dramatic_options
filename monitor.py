@@ -345,7 +345,7 @@ def _exit_position(
         return
     elif real_submit:
         bid = quote_provider.option_bid(contract)
-        if bid is not None and bid >= min_close_bid:
+        if bid_clears_floor(bid, min_close_bid):   # the one sellability test (#563: NaN never clears)
             coid = make_client_order_id("close", contract, str(today), attempt=state.close_attempts(pos))
             fill = broker.submit_paper(contract_symbol=contract, qty=contracts, side="sell",
                                        limit_price=round(float(bid), 2), client_order_id=coid)
@@ -436,7 +436,7 @@ def _exit_vertical(
     multi-leg path, or a refused order, leaves the position OPEN and pages once per position per day."""
     pid, contract, short = int(pos["id"]), pos["contract_symbol"], pos["short_contract_symbol"]
     long_bid = quote_provider.option_bid(contract)
-    if long_bid is None or long_bid < min_close_bid:
+    if not bid_clears_floor(long_bid, min_close_bid):   # #563: a NaN long bid must never price a close at NaN
         return False
     s_mid, s_bid = quote_provider.option_mid(short), quote_provider.option_bid(short)
     s_ask = (2.0 * float(s_mid) - float(s_bid)) if (s_mid is not None and s_bid is not None) else None
