@@ -92,6 +92,21 @@ def test_a_nan_long_leg_bid_never_submits_a_vertical_close(convexity_db):
     assert res.orphaned == 1 and res.closing == 0 and res.time_stopped == 0
 
 
+def test_a_nan_short_leg_ask_never_submits_a_vertical_close(convexity_db, caplog):
+    # #564 review F1, reachable through AlpacaQuoteProvider: its option_mid lets a NaN ask through, so the short leg's
+    # mid is NaN, its ask 2·NaN − bid is NaN and the natural credit is NaN. ``credit <= 0`` is False for NaN, so on the
+    # first #563 commit the close went out at limit_price=nan. A non-finite credit is now refused: orphaned (§3c).
+    pid = _open_real(convexity_db, expiry=NEAR, short=NEAR_SHORT)
+    convexity_db.execute("UPDATE convexity_positions SET contract_symbol=? WHERE id=?", (NEAR_LONG, pid))
+    qp = _qp((0.10, 0.20), contract=NEAR_LONG, **{NEAR_SHORT: (0.0, float("nan"))})
+    broker = _SpreadBroker()
+    with caplog.at_level(logging.WARNING, logger="monitor"):
+        res = _real_tick(convexity_db, qp, broker=broker)
+    assert broker.spreads == [], f"a spread close was submitted at {broker.spreads[0]['limit_price']}"
+    assert res.orphaned == 1 and res.closing == 0 and res.time_stopped == 0
+    assert any("not finite" in r.getMessage() and f"#{pid}" in r.getMessage() for r in caplog.records)
+
+
 def test_a_nan_single_leg_bid_is_orphaned_as_before(convexity_db):
     # Unchanged by #563 (``nan >= floor`` was already False): pinned so the single-leg path stays fail-closed.
     pid = _open_real(convexity_db, expiry=NEAR)
@@ -124,7 +139,8 @@ def test_sellable_bid_treats_a_non_numeric_bid_as_unsellable_and_logs_it(bad, ca
     with caplog.at_level(logging.WARNING, logger="mark_bound"):
         ok = sellable_bid(pos, _Bids({C: 5.0}, {C: bad}), book="t", mid=5.0, min_close_bid=0.05)
     assert ok is False
-    assert any("bid read failed #7" in r.getMessage() for r in caplog.records)
+    failed = [r.getMessage() for r in caplog.records if "bid read failed #7" in r.getMessage()]
+    assert len(failed) == 1 and repr(bad) in failed[0], failed   # the raw value is named, not just "none" (#564 F5)
     assert any("profit-take NOT acted on #7" in r.getMessage() for r in caplog.records)
 
 
@@ -146,6 +162,15 @@ def test_a_non_numeric_profit_take_bid_does_not_abort_a_null_book_pass(convexity
     res = _shadow_tick(convexity_db, _Bids({C: 5.0}, {C: "n/a"}))
     assert res.pt_unsellable_bid == 1 and res.profit_taken == 0
     assert convexity_db.execute("SELECT status FROM shadow_positions WHERE id=?", (pid,)).fetchone()["status"] == "open"
+
+
+def test_a_non_numeric_profit_take_bid_does_not_abort_a_3a_3b_pass(convexity_db):
+    pid = _insert_fb(convexity_db, symbol="FCX", contract=C, total_premium=60.0, contracts=2, strike=55.0)
+    res = fixed_basket.mark_fixed_basket_positions(conn=convexity_db, clock=CLOCK, quote_provider=_Bids({C: 5.0}, {C: "n/a"}),
+                                                   config=CFG, underlying_price_of=lambda s: 50.0)
+    assert res.pt_unsellable_bid == 1 and res.profit_taken == 0
+    row = convexity_db.execute("SELECT status FROM fixed_basket_positions WHERE id=?", (pid,)).fetchone()
+    assert row["status"] == "open"
 
 
 # ── 3. the null books log the real cause ───────────────────────────────────────────────────────────────────────────

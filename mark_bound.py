@@ -140,9 +140,13 @@ def sellable_bid(pos, quote_provider, *, book: str, mid: float, min_close_bid: f
     contract = pos["contract_symbol"]
     try:
         bid = quote_provider.option_bid(contract)
-        clears = bid_clears_floor(bid, min_close_bid)   # its float() is inside the guard (#563)
-    except Exception as e:  # noqa: BLE001 — a bid we cannot read, or cannot read as a number, is not a sellable bid
+    except Exception as e:  # noqa: BLE001 — a bid we cannot read is not a sellable bid
         log.warning("%s bid read failed #%s %s: %s", book, pos["id"], contract, e)
+        bid = None
+    try:
+        clears = bid_clears_floor(bid, min_close_bid)   # its float() is inside a guard (#563)
+    except Exception as e:  # noqa: BLE001 — a bid we cannot read as a number is not a sellable bid
+        log.warning("%s bid read failed #%s %s: non-numeric bid %r (%s)", book, pos["id"], contract, bid, e)
         bid, clears = None, False
     if clears:
         return True

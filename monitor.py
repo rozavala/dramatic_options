@@ -14,6 +14,7 @@ and ``FixedClock``.
 from __future__ import annotations
 
 import logging
+import math
 from dataclasses import dataclass, field
 from datetime import date, datetime
 
@@ -432,7 +433,8 @@ def _exit_vertical(
     selling at the bid, so a time-stopped spread actually closes before expiry (a resting mid order can sit to
     expiry, where an in-the-money long is exercised or the short assigned). Returns True when handled (closed,
     closing, or left open for retry); False when both legs are near worthless (long bid under ``min_close_bid`` or
-    no positive credit), and the caller books it at mark like an unsellable single leg. A broker without a
+    no positive credit) or the credit is not finite (a NaN/inf leg quote, #563), and the caller books it at mark like
+    an unsellable single leg. A broker without a
     multi-leg path, or a refused order, leaves the position OPEN and pages once per position per day."""
     pid, contract, short = int(pos["id"]), pos["contract_symbol"], pos["short_contract_symbol"]
     long_bid = quote_provider.option_bid(contract)
@@ -443,6 +445,10 @@ def _exit_vertical(
     credit = round(float(long_bid) - s_ask, 2) if s_ask is not None else None
     if credit is None or credit <= 0:
         credit = round(float(mid), 2) if mid and mid > 0 else None
+    if credit is not None and not math.isfinite(credit):   # #563 review F1: a NaN/inf leg quote never prices a close
+        log.warning("vertical close #%d +%s/-%s: credit %s is not finite (long bid %s, short ask %s) — not submitted",
+                    pid, contract, short, credit, long_bid, s_ask)
+        return False
     if credit is None or credit <= 0:
         return False
     if not callable(getattr(broker, "submit_spread", None)):
