@@ -31,6 +31,8 @@ log = logging.getLogger("notify")
 
 PUSHOVER_URL = "https://api.pushover.net/1/messages.json"
 _TITLE_PREFIX = "Dramatic Options"
+_BODY_CAP = 1024  # Pushover caps the body at 1024 chars
+_LOG_HEADER = "\n\nrecent log:\n"
 
 
 def _load_env() -> None:
@@ -41,6 +43,17 @@ def _load_env() -> None:
         load_dotenv()
     except Exception:  # noqa: BLE001 — dotenv missing/unreadable is fine; env may already be set
         pass
+
+
+def _title_prefix() -> str:
+    """``Dramatic Options [PROD]`` / ``[DEV]`` when the unit says which box it runs on (``DRAMATIC_ENV``, rendered
+    from the deploy's ENV_NAME into every unit), else the bare prefix (cron, the CLI, tests).
+
+    DEV and PROD share one Pushover app, so without the tag a page cannot say which box sent it (the PROD paper
+    rehearsal, and T4 after it, run both boxes at once). Only DEV and PROD are named; any other value is ignored, so a
+    typo never invents an environment."""
+    env = os.getenv("DRAMATIC_ENV", "").strip().upper()
+    return f"{_TITLE_PREFIX} [{env}]" if env in ("DEV", "PROD") else _TITLE_PREFIX
 
 
 def send(title: str, message: str, *, priority: int = 0) -> bool:
@@ -56,9 +69,9 @@ def send(title: str, message: str, *, priority: int = 0) -> bool:
         log.debug("notify: PUSHOVER_* unset — skipping push (%s)", title)
         return False
 
-    full_title = f"{_TITLE_PREFIX} — {title}" if title else _TITLE_PREFIX
-    # Pushover caps the body at 1024 chars.
-    body = (message or "")[:1024]
+    prefix = _title_prefix()
+    full_title = f"{prefix} — {title}" if title else prefix
+    body = (message or "")[:_BODY_CAP]
     try:
         import requests
 
@@ -84,16 +97,54 @@ def send(title: str, message: str, *, priority: int = 0) -> bool:
         return False
 
 
-def _journal_tail(unit: str, lines: int = 20) -> str:
-    """Best-effort recent journal for a failed unit (empty string on any error)."""
+def _run(cmd: list[str]) -> str | None:
+    """Run a read-only helper command; its stdout (stripped) on rc 0, else None. Never raises."""
     try:
-        out = subprocess.run(
-            ["journalctl", "-u", unit, "-n", str(lines), "--no-pager", "-o", "cat"],
-            capture_output=True, text=True, timeout=10, check=False,
-        )
+        out = subprocess.run(cmd, capture_output=True, text=True, timeout=10, check=False)
+        if out.returncode != 0:
+            return None
         return (out.stdout or "").strip()
-    except Exception:  # noqa: BLE001 — journal may be unreadable; the title alone still pages
-        return ""
+    except Exception:  # noqa: BLE001 — journal/systemd may be unreadable; the title alone still pages
+        return None
+
+
+def _journal_tail(unit: str, lines: int = 20) -> str:
+    """Best-effort recent journal for a failed unit (empty string on any error).
+
+    Reads only the failing invocation's own lines (``_SYSTEMD_INVOCATION_ID``, #555) so an older run's output never
+    fills the excerpt; falls back to the unit's last ``lines`` lines when the id is unavailable, or that call fails or comes back
+    empty.
+    """
+    inv = _run(["systemctl", "show", "-p", "InvocationID", "--value", unit])
+    if inv:
+        # The app's own lines (_SYSTEMD_INVOCATION_ID) OR'd with PID 1's lines about the run (INVOCATION_ID: "Main
+        # process exited", "Failed with result 'timeout'", "Consumed ..."), which are the cause of a timeout kill.
+        scoped = _run(["journalctl", f"_SYSTEMD_INVOCATION_ID={inv}", "+", f"INVOCATION_ID={inv}",
+                       "-n", "40", "--no-pager", "-o", "cat"])
+        if scoped:
+            return scoped
+    return _run(["journalctl", "-u", unit, "-n", str(lines), "--no-pager", "-o", "cat"]) or ""
+
+
+def _failure_message(unit: str, tail: str, cap: int = _BODY_CAP) -> str:
+    """The failure page body, fitted to ``cap`` keeping the header and the END of the excerpt (#555).
+
+    ``send`` cuts from the front of the body, which dropped the failing run's newest lines — the error. Here the
+    excerpt is trimmed from its start instead, at a line boundary when one is available, behind a "…" marker."""
+    header = f"{unit} entered a failed state on the forward loop host."
+    if not tail:
+        return header
+    message = header + _LOG_HEADER + tail
+    if len(message) <= cap:
+        return message
+    prefix = header + _LOG_HEADER + "…\n"
+    room = cap - len(prefix)
+    if room <= 0:
+        return message[:cap]
+    kept = tail[-room:]
+    if tail[-room - 1] != "\n" and "\n" in kept:
+        kept = kept.split("\n", 1)[1]  # drop the partial first line
+    return prefix + kept
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -113,9 +164,7 @@ def main(argv: list[str] | None = None) -> int:
         unit = args.systemd_failure
         tail = _journal_tail(unit)
         title = f"UNIT FAILED: {unit}"
-        message = f"{unit} entered a failed state on the forward loop host."
-        if tail:
-            message += f"\n\nrecent log:\n{tail}"
+        message = _failure_message(unit, tail)
         # A non-zero exit deserves to bypass quiet hours.
         send(title, message, priority=max(args.priority, 1))
         return 0
