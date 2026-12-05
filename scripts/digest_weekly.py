@@ -214,6 +214,7 @@ def run_orphan(
     from alpaca.trading.client import TradingClient
 
     from config_loader import ConfigError, load_config, require_alpaca_credentials
+    from data.alpaca_client import alpaca_timeout, with_request_timeout
     from data.cache import PointInTimeCache
     from data.edgar_index import EdgarIndex
     from data.filings import EdgarClient
@@ -255,7 +256,8 @@ def run_orphan(
         ),
     )
 
-    trading = TradingClient(api_key, secret_key, paper=bool(config["alpaca"]["paper"]))
+    trading = with_request_timeout(TradingClient(api_key, secret_key, paper=bool(config["alpaca"]["paper"])),
+                                   alpaca_timeout(config))
     snapshot = load_snapshot(ORPHAN_SNAPSHOT_PATH)
     items, updated = orphan_new_listings(
         cohort,

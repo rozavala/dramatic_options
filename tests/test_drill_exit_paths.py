@@ -564,7 +564,7 @@ def test_resting_close_rests_through_the_session_then_reopens_and_resells(env, c
     assert row["status"] == "closed" and row["exit_reason"] == "time_stop_21dte"
     second = env.venue.submitted[-1]
     assert float(second.limit_price) == 0.20 and second.client_order_id != first.client_order_id
-    assert second.client_order_id.endswith("2026-11-11")
+    assert second.client_order_id.endswith("2026-11-11-a1")       # the second close attempt's own id (#554)
     assert "reopened to retry" in capsys.readouterr().out
     assert env.venue.positions[OTM] == 0
 

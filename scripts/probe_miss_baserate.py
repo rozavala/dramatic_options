@@ -25,7 +25,7 @@ import miss_baserate as mb  # noqa: E402
 from config_loader import load_config, require_alpaca_credentials  # noqa: E402
 from convexity_data import AlpacaChainProvider  # noqa: E402
 from convexity_gate import is_cheap_convexity, realized_vol  # noqa: E402
-from data.alpaca_client import AlpacaClient  # noqa: E402
+from data.alpaca_client import AlpacaClient, alpaca_timeout, with_request_timeout  # noqa: E402
 from feeds import to_equity_feed, to_option_feed  # noqa: E402
 from structure import contract_eligible, select_structure  # noqa: E402
 
@@ -39,7 +39,7 @@ args = ap.parse_args()
 
 config = load_config()
 api_key, secret_key = require_alpaca_credentials(config)
-client = AlpacaClient(api_key, secret_key, paper=True)
+client = AlpacaClient(api_key, secret_key, paper=True, timeout=alpaca_timeout(config))
 gate = config["convexity_gate"]
 elig_c = config["eligibility"]["live"]
 universe = sorted({s.upper() for b, ms in config["universe"]["themes"].items()
@@ -82,7 +82,7 @@ def cmd_init() -> None:
     from alpaca.trading.client import TradingClient
     from alpaca.trading.enums import AssetClass, AssetExchange, AssetStatus
     from alpaca.trading.requests import GetAssetsRequest
-    tc = TradingClient(api_key, secret_key, paper=True)
+    tc = with_request_timeout(TradingClient(api_key, secret_key, paper=True), alpaca_timeout(config))
     assets = tc.get_all_assets(GetAssetsRequest(status=AssetStatus.ACTIVE, asset_class=AssetClass.US_EQUITY))
     ok_ex = {AssetExchange.NASDAQ, AssetExchange.NYSE, AssetExchange.AMEX}
     pool = [a.symbol for a in assets
