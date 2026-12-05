@@ -466,9 +466,11 @@ def live(tmp_path, monkeypatch, pages):
     monkeypatch.setattr(orchestrator, "require_alpaca_credentials", lambda c: ("k", "s"))
     monkeypatch.setattr(orchestrator, "_select_broker", lambda config, **kw: object())
     monkeypatch.setattr(orchestrator, "reconcile_pending", lambda **kw: 0)
-    nothing = SimpleNamespace(marked=0, closed=0)
-    monkeypatch.setattr(orchestrator.shadow_book, "mark_shadow_positions", lambda **kw: nothing)
-    monkeypatch.setattr(orchestrator.fixed_basket, "mark_fixed_basket_positions", lambda **kw: nothing)
+    # The null books' real (empty) result types, so the orchestrator's log line reads every field it reads (#526).
+    monkeypatch.setattr(orchestrator.shadow_book, "mark_shadow_positions",
+                        lambda **kw: orchestrator.shadow_book.ShadowMonitorResult())
+    monkeypatch.setattr(orchestrator.fixed_basket, "mark_fixed_basket_positions",
+                        lambda **kw: orchestrator.fixed_basket.FixedBasketMonitorResult())
     monkeypatch.setattr(orchestrator, "_page_drawdown_warn", lambda *a, **k: False)
     monkeypatch.setattr(carry, "work_carried", lambda *a, **k: 0)
     monkeypatch.setattr(venue_check, "run_tick", lambda *a, **k: None)
