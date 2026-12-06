@@ -14,6 +14,7 @@ and ``FixedClock``.
 from __future__ import annotations
 
 import logging
+import math
 from dataclasses import dataclass, field
 from datetime import date, datetime
 
@@ -345,7 +346,7 @@ def _exit_position(
         return
     elif real_submit:
         bid = quote_provider.option_bid(contract)
-        if bid is not None and bid >= min_close_bid:
+        if bid_clears_floor(bid, min_close_bid):   # the one sellability test (#563: NaN never clears)
             coid = make_client_order_id("close", contract, str(today), attempt=state.close_attempts(pos))
             fill = broker.submit_paper(contract_symbol=contract, qty=contracts, side="sell",
                                        limit_price=round(float(bid), 2), client_order_id=coid)
@@ -432,17 +433,22 @@ def _exit_vertical(
     selling at the bid, so a time-stopped spread actually closes before expiry (a resting mid order can sit to
     expiry, where an in-the-money long is exercised or the short assigned). Returns True when handled (closed,
     closing, or left open for retry); False when both legs are near worthless (long bid under ``min_close_bid`` or
-    no positive credit), and the caller books it at mark like an unsellable single leg. A broker without a
+    no positive credit) or the credit is not finite (a NaN/inf leg quote, #563), and the caller books it at mark like
+    an unsellable single leg. A broker without a
     multi-leg path, or a refused order, leaves the position OPEN and pages once per position per day."""
     pid, contract, short = int(pos["id"]), pos["contract_symbol"], pos["short_contract_symbol"]
     long_bid = quote_provider.option_bid(contract)
-    if long_bid is None or long_bid < min_close_bid:
+    if not bid_clears_floor(long_bid, min_close_bid):   # #563: a NaN long bid must never price a close at NaN
         return False
     s_mid, s_bid = quote_provider.option_mid(short), quote_provider.option_bid(short)
     s_ask = (2.0 * float(s_mid) - float(s_bid)) if (s_mid is not None and s_bid is not None) else None
     credit = round(float(long_bid) - s_ask, 2) if s_ask is not None else None
     if credit is None or credit <= 0:
         credit = round(float(mid), 2) if mid and mid > 0 else None
+    if credit is not None and not math.isfinite(credit):   # #563 review F1: a NaN/inf leg quote never prices a close
+        log.warning("vertical close #%d +%s/-%s: credit %s is not finite (long bid %s, short ask %s) — not submitted",
+                    pid, contract, short, credit, long_bid, s_ask)
+        return False
     if credit is None or credit <= 0:
         return False
     if not callable(getattr(broker, "submit_spread", None)):

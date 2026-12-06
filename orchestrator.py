@@ -1225,6 +1225,7 @@ def run_once(cli_live: bool = False, demo: bool = False, monitor_only: bool = Fa
             smr = shadow_book.mark_shadow_positions(
                 conn=conn, clock=clock, quote_provider=quote_provider, config=config,
                 underlying_price_of=provider.underlying_price, mark_only=mark_only,
+                mark_only_cause=market_read.mark_only_cause,
             )
             if smr.marked or smr.closed or smr.deferred or smr.pt_unsellable_bid:
                 log.info("Shadow(null) monitor: marked=%d closed=%d (expiry=%d profit=%d time=%d) deferred=%d "
@@ -1241,6 +1242,7 @@ def run_once(cli_live: bool = False, demo: bool = False, monitor_only: bool = Fa
                 fmr = fixed_basket.mark_fixed_basket_positions(
                     conn=conn, clock=clock, quote_provider=quote_provider, config=config,
                     underlying_price_of=provider.underlying_price, mark_only=mark_only,
+                    mark_only_cause=market_read.mark_only_cause,
                 )
                 if fmr.marked or fmr.closed or fmr.deferred or fmr.pt_unsellable_bid:
                     log.info("No-gate(3A) monitor: marked=%d closed=%d (expiry=%d profit=%d time=%d) deferred=%d "
