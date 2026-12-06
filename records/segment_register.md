@@ -95,6 +95,7 @@ A `frame_version` move is dated at the first run of any kind that carries it, wh
 | run #1914 | 11-03 | #1918 (11-03) | `frame_version` | → `f86f37a0bd4f` | PR #415, ranked backfill enabled (`records/2026-11-03_backfill_enabling.md`) | risk frame (entry path) |
 | run #1938 | 11-05 | #1952 (11-05) | `frame_version` | → `880e893e1660` | PR #425 (#416), the 15% minimum moneyness (operator word 11-04) | gate (wing selection) |
 | run #2038 | 11-12 | #2038 | `quote_filter` | + restate_v1 | PR #426 (#421), restate_v1 (PREREG_FORWARD_CATALYST_GROUNDING §13). The last unscheduled boundary | council final convictions |
+| run #2314 | 12-06 | Mon 12-07 L1 (not yet run at the W49 review) | `frame_version` | → `a4f963302d10` | PR #510 (#504), the 40% maximum moneyness (operator word 11-16); boundary B, merged 12-05. First carried by the 12-06 L0 | gate (wing selection) |
 
 **Not stamped, so not in the table.**
 - Universe membership with no cluster-map change (ATKR removed 2026-11-09; `records/2026-11-09_atkr_removal.md`).
@@ -109,6 +110,7 @@ These segment a weekly sweep's own ledger, not `runs`. The script cannot see the
 |---|---|---|---|
 | 2026-11-01 | PREREG_MISS_BASERATE §7; PREREG_UNIVERSE_CURATION §6 | the OTM side guard in both weekly sweeps | #343/#345, operator word 10-25 |
 | 2026-11-08 | PREREG_MISS_BASERATE §8; PREREG_UNIVERSE_CURATION §6 | the 15% floor in both weekly sweeps | #427, operator word 11-05 |
+| 2026-12-06 | PREREG_MISS_BASERATE (miss sweep #12) | the 40% ceiling in the miss sweep (`probe_miss_baserate.py` passes `max_otm_moneyness`) | PR #510 (#504), operator word 11-16; recorded by the W49 review |
 
 `held_reads` (§10.13) and `council_repeat_sessions` (§10.12) carry their own `model_mix` per row and key to the L1's
 `run_id`, so they inherit that L1's segment.
@@ -119,7 +121,7 @@ Rows move into the table above, with their run ids, once the first run carrying 
 and #515, as of 2026-11-18; the stamps below were verified on the batch merge of #510/#519/#525/#526 with main
 `4fc9ab0` on 2026-11-21.
 - `frame_version`: `frame-880e893e1660` → `frame-a4f963302d10`, the 40% maximum moneyness (#504, PR #510). The only
-  frame move in the batch.
+  frame move in the batch. **In `runs` from #2314 (the 12-06 L0); row above (W49).**
 - `model_mix` key `null_exits` = `closed_tick_mark_only_v1+sellable_bid_pt_v1` (PR #526): the null books skip
   closed-market exits (#477), and a profit-take in every book needs a sellable bid ≥ `min_close_bid` (#537, operator
   answer 2026-11-19).
