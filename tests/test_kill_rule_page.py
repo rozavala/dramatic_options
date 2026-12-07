@@ -1,10 +1,10 @@
-"""#561: the per-L1 "Kill rule tripped" page is sent where the L1 entry pass detects the trip, before the council and
-the post-council market re-check, once per ET day.
+"""#561: the per-L1 "Kill rule tripped" page is sent on every entry-eligible L1, once per ET day, before the market
+read gates the entry pass and before the council and the post-council market re-check.
 
 It used to be sent only after ``run_paper_cycle`` halted, inside the re-check's open branch: a re-check that read
 closed (genuinely, or because the read failed, #558) skipped it, and the dry leg has no drawdown latch (#370), so a
-dry-leg trip could be learned one L1 late. The halt itself is unchanged and not exercised here beyond the wiring.
-No network, no sleeps.
+dry-leg trip could be learned one L1 late. An undelivered page is re-sent by the L2 ticks, as the #558 pages are.
+The halt itself is unchanged. No network, no sleeps.
 """
 
 from __future__ import annotations
@@ -14,7 +14,11 @@ from datetime import timedelta
 
 import pytest
 
+import dashboard_data
+import dualread_executor
+import gate_dualread
 import orchestrator
+import paper_loop
 import state
 import tests.test_market_read_retry as _mrr
 from clock import LiveClock
@@ -192,43 +196,220 @@ def test_run_once_a_monitor_tick_never_sends_the_kill_rule_page(live, rule):
     assert _kill_pages(live.sent) == [] and rule["reads"] == 0
 
 
-def test_run_once_no_entry_pass_no_kill_page(live, rule):
-    """As before: a closed market at cycle start or an inert env skips the entry pass, and the page with it."""
+def test_run_once_a_failed_or_closed_cycle_start_read_still_pages(live, rule):
+    """F3: no market read can skip the page, at cycle start either (the entry pass itself is skipped, as before)."""
+    live.run([_timeout(), _timeout()], monitor_only=False)
+    assert _kill_pages(live.sent) == [(orchestrator.KILL_RULE_PAGE, 1)]
+    live.sent.clear()
     live.run([False], monitor_only=False)
-    live.cfg["forward_enabled"] = False
-    live.run([True], monitor_only=False)
     assert _kill_pages(live.sent) == []
 
 
-def test_the_page_is_sent_before_the_council_and_the_re_check():
-    src = inspect.getsource(orchestrator.run_once)
-    call = "_page_kill_rule_once(conn, run_id, config, clock, dd_paged=dd_paged)"
-    assert src.count(call) == 1
-    assert (src.index("dd_paged = _page_drawdown_warn(") < src.index("if not allowed:") < src.index(call)
-            < src.index('if config.get("council", {}).get("enabled", False):')
-            < src.index("if _confirm_open_after_council("))
+def test_run_once_a_genuinely_closed_cycle_start_read_pages(live, rule):
+    live.run([False], monitor_only=False)
+    assert _kill_pages(live.sent) == [(orchestrator.KILL_RULE_PAGE, 1)]
 
 
-def test_the_post_cycle_halt_page_still_covers_every_other_halt():
-    src = inspect.getsource(orchestrator.run_once)
-    guard = 'kill_rule_halt = any(n.startswith("kill rule tripped") for n in result.notes)'
-    assert guard in src and "if result.halted and not kill_rule_halt:" in src
+def test_run_once_an_inert_env_never_pages(live, rule):
+    live.cfg["forward_enabled"] = False
+    live.run([True], monitor_only=False)
+    assert _kill_pages(live.sent) == [] and rule["reads"] == 0
 
 
-def test_the_halt_guard_matches_the_note_the_kill_rule_halt_writes(convexity_db):
-    """The post-cycle guard keys on ``run_paper_cycle``'s note; it must stay the note the kill-rule halt writes."""
+def test_run_once_an_undelivered_l1_page_is_resent_by_the_next_l2_tick(live, rule):
+    """F2: one L1 a day, so the L2 ticks are the retrier (the #558 re-send)."""
+    live.delivered["ok"] = False
+    live.run([True, False], monitor_only=False)
+    live.delivered["ok"] = True
+    live.run([True], monitor_only=True)
+    live.run([True], monitor_only=True)
+    titles = [t for t, _, _ in live.sent if t == orchestrator.KILL_RULE_PAGE]
+    assert len(titles) == 2                                       # the undelivered try, then one re-send
+
+
+def test_run_once_a_drawdown_trip_the_latch_pages_on_the_tick_is_not_resent(live, rule, monkeypatch):
+    """F2: after an outage both the latch page and the kill page retry; one trip ends in one page."""
+    rule["status"] = _status(DD)
+    live.delivered["ok"] = False
+    live.run([True, False], monitor_only=False)                   # latch stubbed False: kill page undelivered
+    live.delivered["ok"] = True
+    monkeypatch.setattr(orchestrator, "_page_drawdown_warn", lambda *a, **k: True)   # the latch delivers
+    live.run([True], monitor_only=True)
+    assert len(_kill_pages(live.sent)) == 1                       # only the undelivered L1 try
+    note = state.connect(live.path).execute("SELECT note FROM runs ORDER BY id DESC LIMIT 1").fetchone()["note"]
+    assert note.endswith("the drawdown latch paged it); paged 2026-12-01")
+
+
+# ── the re-send and the debounce read (F2, F4) ──────────────────────────────────────────────────────────────────
+
+def _undelivered(conn, pages_):
+    sent, delivered = pages_
+    delivered["ok"] = False
+    first = _run(conn)
+    orchestrator._page_kill_rule_once(conn, first, {}, _Clock(T0), dd_paged=False)
+    delivered["ok"] = True
+    return first
+
+
+def test_resend_skips_a_drawdown_only_trip_the_latch_paged_but_resends_a_dry_trip(convexity_db, pages, rule):
+    sent, _ = pages
+    rule["status"] = _status(DD)
+    _undelivered(convexity_db, pages)
+    tick = _run(convexity_db)
+    assert orchestrator._resend_undelivered_read_pages(convexity_db, tick, T0, dd_paged=True) == 0
+    assert _note(convexity_db, tick).endswith("the drawdown latch paged it); paged 2026-12-01")
+    assert orchestrator._resend_undelivered_read_pages(convexity_db, _run(convexity_db), T0) == 0   # stays paged
+    assert len(_kill_pages(sent)) == 1
+
+    convexity_db.execute("UPDATE runs SET note = 'x'")
+    sent.clear()
+    rule["status"] = _status(DD, DRY)
+    _undelivered(convexity_db, pages)
+    assert orchestrator._resend_undelivered_read_pages(convexity_db, _run(convexity_db), T0, dd_paged=True) == 1
+    assert len(_kill_pages(sent)) == 2
+
+
+def test_resend_without_the_latch_resends_a_drawdown_trip(convexity_db, pages, rule):
+    sent, _ = pages
+    rule["status"] = _status(DD)
+    _undelivered(convexity_db, pages)
+    assert orchestrator._resend_undelivered_read_pages(convexity_db, _run(convexity_db), T0) == 1
+    assert len(_kill_pages(sent)) == 2
+
+
+def test_a_failed_debounce_read_pages_rather_than_stay_silent(convexity_db, pages, rule, monkeypatch):
+    sent, _ = pages
+
+    def boom(*a, **k):
+        raise RuntimeError("database is locked")
+
+    monkeypatch.setattr(orchestrator, "_read_failure_status", boom)
+    run_id = _run(convexity_db)
+    orchestrator._page_kill_rule_once(convexity_db, run_id, {}, _Clock(T0), dd_paged=False)
+    assert _kill_pages(sent) == [(orchestrator.KILL_RULE_PAGE, 1)]
+    assert _note(convexity_db, run_id).endswith("paged 2026-12-01")
+
+
+def test_the_drawdown_prefix_matches_the_reason_kill_rule_status_writes(convexity_db):
+    """``_drawdown_only`` keys on the drawdown leg's reason text: pin it to the real ``kill_rule_status``."""
     from datetime import UTC, datetime
 
     from clock import FixedClock
-    from paper_loop import run_paper_cycle
 
     cfg = {"convexity_book": {"account_equity": 100_000.0, "book_fraction": 0.10},
-           "kill_rule": {"book_drawdown_halt": 0.20}}
+           "kill_rule": {"book_drawdown_halt": 0.20, "dry_months_halt": 1}}
     pid = state.record_convexity_position(
         convexity_db, run_id=None, opened_at="2026-01-01T00:00:00+00:00", theme="t", symbol="FCX",
         direction="bullish", structure_kind="long_call", contract_symbol="FCXC", expiry="2026-12-18", strike=80.0,
         dte=270, moneyness=0.25, contracts=1, entry_premium_per_contract=10_000.0, total_premium=10_000.0)
     state.mark_convexity_position(convexity_db, pid, mark=79.0, as_of="2026-06-01T00:00:00+00:00")
-    res = run_paper_cycle(config=cfg, conn=convexity_db, clock=FixedClock(datetime(2026, 6, 1, tzinfo=UTC)),
-                          provider=None, broker=None, themes=[])
-    assert res.halted and any(n.startswith("kill rule tripped") for n in res.notes)
+    krs = paper_loop.kill_rule_status(convexity_db, cfg, FixedClock(datetime(2026, 6, 1, tzinfo=UTC)))
+    dd = [r for r in krs.reasons if "drawdown" in r]
+    assert dd and orchestrator._drawdown_only(dd)
+    assert len(krs.reasons) == 2 and not orchestrator._drawdown_only(krs.reasons)   # the dry leg's is not
+    assert not orchestrator._drawdown_only([DRY]) and not orchestrator._drawdown_only([])
+
+
+# ── behavioural: the real run_paper_cycle halt and the post-cycle site (review of #568) ──────────────────────────
+
+def _through_the_real_halt(monkeypatch):
+    """Let run_paper_cycle really run (it halts on the scripted rule) and stop right after the post-cycle halt page."""
+    def stop(*a, **k):
+        raise _mrr._StopCycle
+
+    monkeypatch.setattr(paper_loop, "kill_rule_status", lambda *a, **k: orchestrator.kill_rule_status(*a, **k))
+    monkeypatch.setattr(orchestrator, "run_paper_cycle", paper_loop.run_paper_cycle)
+    monkeypatch.setattr(gate_dualread, "sweep_universe", lambda *a, **k: {})
+    monkeypatch.setattr(dashboard_data, "gate_dualread_report", lambda *a, **k: {"sessions": []})
+    monkeypatch.setattr(dualread_executor, "run_executor", lambda *a, **k: {
+        "delta": {"tripped": False}, "material_flip": {"tripped": False}, "gap_structural": {"tripped": False},
+        "entitlement": {"active": True}})
+    monkeypatch.setattr(orchestrator, "_print_survivorship", stop)
+
+
+def test_behavioural_a_kill_rule_halt_through_the_open_re_check_pages_exactly_once(live, rule, monkeypatch):
+    _through_the_real_halt(monkeypatch)
+    live.run([True, True], monitor_only=False)
+    assert [(t, m, p) for t, m, p in live.sent if t == orchestrator.KILL_RULE_PAGE] == [
+        (orchestrator.KILL_RULE_PAGE, f"kill rule tripped: {DRY}", 1)]
+    assert [t for t, _, _ in live.sent if t.startswith("Entries halted")] == []
+
+
+def test_behavioural_a_second_l1_through_the_open_re_check_the_same_day_is_silent(live, rule, monkeypatch):
+    _through_the_real_halt(monkeypatch)
+    live.run([True, True], monitor_only=False)
+    live.run([True, True], monitor_only=False)
+    assert len(_kill_pages(live.sent)) == 1
+
+
+def test_behavioural_a_kill_switch_halt_pages_at_the_post_cycle_site_every_l1(live, rule, monkeypatch):
+    """KILL switch engaged mid-cycle (run_paper_cycle's own check): paged each L1, no debounce, as on main; N1: the
+    title names the cause."""
+    rule["status"] = _status()
+    _through_the_real_halt(monkeypatch)
+    monkeypatch.setattr(paper_loop, "kill_switch_active", lambda: True)
+    live.run([True, True], monitor_only=False)
+    live.run([True, True], monitor_only=False)
+    assert [(t, m, p) for t, m, p in live.sent if t.startswith(("Entries halted", "Kill rule"))] == [
+        ("Entries halted — KILL switch engaged", "KILL switch engaged — no entries this cycle.", 1)] * 2
+
+
+class _Router:
+    class ledger:  # noqa: N801
+        @staticmethod
+        def summary():
+            return "ledger"
+
+
+def test_behavioural_unset_equity_pages_at_the_post_cycle_site(live, rule, monkeypatch):
+    rule["status"] = _status()
+    _through_the_real_halt(monkeypatch)
+    live.cfg["convexity_book"]["account_equity"] = 0.0
+    live.cfg["council"]["enabled"] = True
+    monkeypatch.setattr(orchestrator, "_build_council_io", lambda *a, **k: (_Router(), None, None, None, None))
+    monkeypatch.setattr(orchestrator, "council_to_themes", lambda *a, **k: [])
+    monkeypatch.setattr(orchestrator, "_stamp_council_health", lambda *a, **k: None)
+    live.cfg["council"]["direction_coherence"] = {"enabled": False}
+    live.cfg["council"]["fundamentals_staleness"] = {"enabled": False}
+    live.run([True, True], monitor_only=False)
+    kp = [(t, m, p) for t, m, p in live.sent if t.startswith(("Entries halted", "Kill rule"))]
+    assert len(kp) == 1 and kp[0][0] == "Entries halted — account equity unset" and kp[0][2] == 1
+    assert "account_equity is not configured" in kp[0][1]
+
+
+def test_behavioural_the_latch_result_reaches_the_helper(live, rule, monkeypatch):
+    """1d paged this cycle + drawdown-only trip → run_once sends no second page."""
+    monkeypatch.setattr(orchestrator, "_page_drawdown_warn", lambda *a, **k: True)
+    rule["status"] = _status(DD)
+    live.run([True, False], monitor_only=False)
+    assert _kill_pages(live.sent) == []
+    note = state.connect(live.path).execute("SELECT note FROM runs ORDER BY id DESC LIMIT 1").fetchone()["note"]
+    assert note.endswith("the drawdown latch paged it); paged 2026-12-01")
+
+
+def test_the_halt_page_title_names_the_cause():
+    assert orchestrator._halt_page_title(["KILL switch engaged — no entries this cycle."]) == \
+        "Entries halted — KILL switch engaged"
+    assert orchestrator._halt_page_title(["convexity_book.account_equity is not configured — no entries"]) == \
+        "Entries halted — account equity unset"
+    assert orchestrator._halt_page_title([]) == "Entries halted"
+
+
+# ── wiring ───────────────────────────────────────────────────────────────────────────────────────────────────
+
+def test_the_page_is_sent_before_the_entry_gate_the_council_and_the_re_check():
+    src = inspect.getsource(orchestrator.run_once)
+    call = "_page_kill_rule_once(conn, run_id, config, clock, dd_paged=dd_paged)"
+    assert src.count(call) == 1
+    assert (src.index("dd_paged = _page_drawdown_warn(") < src.index("if not monitor_only:") < src.index(call)
+            < src.index("allowed, why = entries_allowed(")
+            < src.index('if config.get("council", {}).get("enabled", False):')
+            < src.index("if _confirm_open_after_council("))
+
+
+def test_the_resend_runs_after_the_drawdown_latch():
+    src = inspect.getsource(orchestrator.run_once)
+    resend = "_resend_undelivered_read_pages(conn, run_id, clock.now(), dd_paged=dd_paged)"
+    assert src.count("_resend_undelivered_read_pages(") == 1
+    assert src.index("dd_paged = _page_drawdown_warn(") < src.index(resend) < src.index("if not monitor_only:")
+    assert orchestrator._READ_FAILURE_PAGES[orchestrator._KILL_NOTE] == orchestrator.KILL_RULE_PAGE

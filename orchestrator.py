@@ -527,9 +527,12 @@ ENTRIES_SKIPPED_PAGE = "ENTRIES SKIPPED — market-state read failed at cycle st
 _SKIPPED_NOTE = "market_read: FAILED at cycle start"
 EXIT_DEFERRED_PAGE = "EXIT DEFERRED — market-state read failed"
 _DEFERRED_NOTE = "exits DEFERRED: market-state read failed"
-# Each kind's run-note prefix (its once-per-ET-day debounce key) → its page title.
+KILL_RULE_PAGE = "Kill rule tripped — new entries halted"
+_KILL_NOTE = "kill_rule: TRIPPED"
+# Each kind's run-note prefix (its once-per-ET-day debounce key) → its page title. The kill-rule page (#561) rides the
+# same note debounce and the same same-day re-send, though it is not a read failure.
 _READ_FAILURE_PAGES = {_DROPPED_NOTE: ENTRIES_DROPPED_PAGE, _SKIPPED_NOTE: ENTRIES_SKIPPED_PAGE,
-                       _DEFERRED_NOTE: EXIT_DEFERRED_PAGE}
+                       _DEFERRED_NOTE: EXIT_DEFERRED_PAGE, _KILL_NOTE: KILL_RULE_PAGE}
 _UNDELIVERED = "page NOT delivered"
 
 
@@ -572,10 +575,24 @@ def _page_read_failure_once(conn, run_id: int, now: datetime, *, note: str, titl
         log.warning("market-read failure page/note failed (non-fatal) for %r: %s: %s", title, type(e).__name__, e)
 
 
-def _resend_undelivered_read_pages(conn, run_id: int, now: datetime) -> int:  # noqa: ANN001
+_DD_REASON = "book drawdown"   # kill_rule_status's drawdown-leg reason prefix (pinned by a test)
+
+
+def _drawdown_only(reasons) -> bool:  # noqa: ANN001
+    """True iff every kill-rule reason is the drawdown leg's (``kill_rule_status``: ``book drawdown …``), the one leg
+    the #370 latch pages as "Kill rule tripped"."""
+    reasons = [r.strip() for r in reasons]
+    return bool(reasons) and all(r.startswith(_DD_REASON) for r in reasons)
+
+
+def _resend_undelivered_read_pages(conn, run_id: int, now: datetime, *, dd_paged: bool = False) -> int:  # noqa: ANN001
     """#558 review F2: a read-failure page that was NOT delivered is re-sent by a later run the same ET day (the L2
     ticks, every 30 min), whatever that run itself reads, until one is delivered. Stamps this run's note ``paged``
-    on delivery, so the kind is not re-paged that day. Returns the number re-sent. Never raises."""
+    on delivery, so the kind is not re-paged that day. Returns the number re-sent. Never raises.
+
+    The kill-rule page (#561) is re-sent the same way, except when its trip was the drawdown leg alone and the #370
+    latch delivered its own "Kill rule tripped" page this run (``dd_paged``): that page was this trip, so the note is
+    stamped paged and nothing is sent twice."""
     from clock import et_date
 
     today = et_date(now).isoformat()
@@ -586,6 +603,10 @@ def _resend_undelivered_read_pages(conn, run_id: int, now: datetime) -> int:  # 
             if paged or undelivered is None or undelivered[0] == run_id:   # this run's own page: it just tried
                 continue
             orig, seg = undelivered
+            if note == _KILL_NOTE and dd_paged and _drawdown_only(
+                    seg[len(_KILL_NOTE) + 2:seg.rindex("); ")].split("; ")):
+                append_run_note(conn, run_id, f"{note} (run #{orig}'s trip; the drawdown latch paged it); paged {today}")
+                continue
             if not notify.send(title, f"Run #{orig}: {seg}. Re-sent by run #{run_id}: the first page was not "
                                       "delivered.", priority=1):
                 log.warning("re-send of run #%d's %r page not delivered — retried next run", orig, title)
@@ -637,21 +658,19 @@ def _page_exits_deferred(conn, run_id: int, read: MarketRead, mres, now: datetim
                 "will not fire.")
 
 
-KILL_RULE_PAGE = "Kill rule tripped — new entries halted"
-_KILL_NOTE = "kill_rule: TRIPPED"
-
-
 def _page_kill_rule_once(conn, run_id: int, config: dict, clock: Clock, *, dd_paged: bool) -> None:  # noqa: ANN001
-    """#561: page a tripped §6 kill rule where the L1 entry pass detects it, BEFORE the council and the post-council
-    market re-check, once per ET day. It used to be sent only after ``run_paper_cycle`` halted, inside the re-check's
-    open branch, so a closed or failed re-check skipped it; the dry leg (no drawdown latch, #370) could then be
-    learned one L1 late. Notification only: the halt itself is the council skip and ``run_paper_cycle``'s own check,
-    unchanged.
+    """#561: page a tripped §6 kill rule on every entry-eligible L1 (not ``--monitor``, not demo, FORWARD_ENABLED),
+    once per ET day, whatever the market reads: at cycle start or after the council. It used to be sent only after
+    ``run_paper_cycle`` halted, inside the post-council re-check's open branch, so a closed or failed read skipped it;
+    the dry leg (no drawdown latch, #370) could then be learned one L1 late. ``kill_rule_status`` reads only the DB.
+    Notification only: the halt itself is the council skip and ``run_paper_cycle``'s own check, unchanged.
 
     The debounce is the run note (as ``_page_read_failure_once``): ``kill_rule: TRIPPED (<reasons>); paged <ET date>``
-    once a page is delivered, ``page NOT delivered <ET date>`` otherwise (the next L1 that day re-sends). When the trip
-    is the drawdown leg alone and the drawdown latch (1d) paged this cycle, that page WAS this trip (#370): it is
-    noted as paged, not sent twice. Never raises: a failed state read is left to the halt path, which fails closed."""
+    once a page is delivered, ``page NOT delivered <ET date>`` otherwise, re-sent by the next run that day (the L2
+    ticks, ``_resend_undelivered_read_pages``). When the trip is the drawdown leg alone and the drawdown latch (1d)
+    paged this cycle, that page WAS this trip (#370): it is noted as paged, not sent twice. A debounce read that fails
+    counts as not yet paged (a duplicate page beats a silent one). Never raises: a failed kill-rule read is left to
+    the halt path, which fails closed."""
     from clock import et_date
 
     try:
@@ -660,8 +679,12 @@ def _page_kill_rule_once(conn, run_id: int, config: dict, clock: Clock, *, dd_pa
             return
         today = et_date(clock.now()).isoformat()
         reasons = "; ".join(krs.reasons)
-        already, _ = _read_failure_status(conn, _KILL_NOTE, today)
-        by_latch = dd_paged and all(r.startswith("book drawdown") for r in krs.reasons)
+        try:
+            already, _ = _read_failure_status(conn, _KILL_NOTE, today)
+        except Exception as e:  # noqa: BLE001 — unknown ⇒ not yet paged: page rather than stay silent
+            log.warning("kill-rule page debounce read failed (%s: %s) — paging anyway", type(e).__name__, e)
+            already = False
+        by_latch = dd_paged and _drawdown_only(krs.reasons)
         delivered = already or by_latch or notify.send(KILL_RULE_PAGE, f"kill rule tripped: {reasons}", priority=1)
         detail = reasons + ("; the drawdown latch paged it" if by_latch and not already else "")
         tail = (f"paged {today} earlier" if already
@@ -669,6 +692,15 @@ def _page_kill_rule_once(conn, run_id: int, config: dict, clock: Clock, *, dd_pa
         append_run_note(conn, run_id, f"{_KILL_NOTE} ({detail}); {tail}")
     except Exception as e:  # noqa: BLE001 — paging and the note never break the cycle
         log.warning("kill-rule page/note failed (non-fatal): %s: %s", type(e).__name__, e)
+
+
+def _halt_page_title(notes: list[str]) -> str:
+    """The post-cycle page title for a halt that is not the kill rule (#561 N1): it names the cause."""
+    if any(n.startswith("KILL switch engaged") for n in notes):
+        return "Entries halted — KILL switch engaged"
+    if any(n.startswith("convexity_book.account_equity is not configured") for n in notes):
+        return "Entries halted — account equity unset"
+    return "Entries halted"
 
 
 def _confirm_open_after_council(conn, run_id: int, clock: Clock, *, demo: bool,  # noqa: ANN001
@@ -1244,11 +1276,9 @@ def run_once(cli_live: bool = False, demo: bool = False, monitor_only: bool = Fa
             mres.deferred, mres.orphaned, mres.pt_unsellable_bid, mres.unmarked, mres.realized_pnl,
         )
         if not demo:
-            # #558 F1/N2: sellable exits held by a FAILED read (not a close) page once per ET day. Then (F2/N3) re-send
-            # a read-failure page an earlier run today could not deliver — after the monitor pass, so a stalled
-            # Pushover never delays the exits.
+            # #558 F1/N2: sellable exits held by a FAILED read (not a close) page once per ET day. (The F2/N3 re-send
+            # of an undelivered page runs after 1d below, still after the monitor pass.)
             _page_exits_deferred(conn, run_id, market_read, mres, clock.now())
-            _resend_undelivered_read_pages(conn, run_id, clock.now())
 
         # 1b. Brain-off NULL shadow book (T3 PR3b) — mark + exit the simulated control book alongside
         #     the real monitor, every cycle. FAIL-SOFT: a measurement-control bug must never halt the
@@ -1291,6 +1321,11 @@ def run_once(cli_live: bool = False, demo: bool = False, monitor_only: bool = Fa
         #     crossing pages within one tick, not up to a trading day late); the latch's hysteresis keeps it to one
         #     page per upward crossing. Notification only: never touches the kill rule; never raises.
         dd_paged = _page_drawdown_warn(conn, config, demo=demo)
+        if not demo:
+            # #558 F2/N3: re-send a page an earlier run today could not deliver: after the monitor pass, so a stalled
+            # Pushover never delays the exits, and after 1d, so a drawdown-leg kill page the latch just delivered is
+            # not sent twice (#561).
+            _resend_undelivered_read_pages(conn, run_id, clock.now(), dd_paged=dd_paged)
 
         # 1e. Carry-over (#386; execution.carry_unfilled, default off): an L1 entry that went unfilled at the close
         #     is re-gated and resubmitted the next session, walking from mid to the ask, through the SAME
@@ -1335,6 +1370,11 @@ def run_once(cli_live: bool = False, demo: bool = False, monitor_only: bool = Fa
         #    nothing and submits nothing. Kill checks then run FIRST so no spend when halted.
         #    council.enabled=false → themes=None → run_paper_cycle uses themes.json (T1 fallback).
         if not monitor_only:
+            if not demo and bool(config.get("forward_enabled", False)):
+                # #561: a tripped kill rule is paged on every entry-eligible L1, once per ET day, before the market
+                # read gates the entry pass and before the council and the re-check: no market read can skip it.
+                # kill_rule_status reads only the DB. Page only; never raises; the halt is below, unchanged.
+                _page_kill_rule_once(conn, run_id, config, clock, dd_paged=dd_paged)
             allowed, why = entries_allowed(
                 forward_enabled=bool(config.get("forward_enabled", False)),
                 market_open=market_open, demo=demo, market_read_failed=market_read.failed,
@@ -1342,9 +1382,6 @@ def run_once(cli_live: bool = False, demo: bool = False, monitor_only: bool = Fa
             if not allowed:
                 log.info("Entries skipped: %s", why)
             else:
-                # #561: a tripped kill rule is paged here, where it is detected, once per ET day: before the council
-                # and the post-council re-check, so a closed or failed re-check cannot skip it. Page only; never raises.
-                _page_kill_rule_once(conn, run_id, config, clock, dd_paged=dd_paged)
                 themes = None
                 # PREREG_DIRECTION_COHERENCE: ONE withheld set per cycle, computed against the council's
                 # union and removed from the shadow + 3A unions too (every contrast stays paired).
@@ -1534,9 +1571,9 @@ def run_once(cli_live: bool = False, demo: bool = False, monitor_only: bool = Fa
                     if result.halted and not kill_rule_halt:
                         # Any other halt of NEW entries (exit 0: the KILL switch engaged mid-cycle, an unset
                         # account_equity) → page in-app (PR2 R-C); repeats each L1 while halted. A kill-RULE halt is
-                        # paged before the council (_page_kill_rule_once, #561), on the same state: not again here.
+                        # paged at the top of the L1 entry pass (_page_kill_rule_once, #561), on the same state: not again.
                         notify.send(
-                            KILL_RULE_PAGE,
+                            _halt_page_title(result.notes),
                             "; ".join(result.notes) or "halted", priority=1,
                         )
                     _print_survivorship(conn, run_id)
