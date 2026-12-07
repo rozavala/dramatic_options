@@ -129,6 +129,7 @@ class MonitorResult:
     mark_only_cause: str = "market closed"   # why this pass is mark-only, for the deferral log (#558)
     orphaned: int = 0         # §3c (#444): a triggered exit with no sellable bid, left OPEN and tagged orphaned
     pt_unsellable_bid: int = 0   # #537: a profit-take triggered with its bid under min_close_bid, not acted on (open)
+    read_errors: int = 0      # #565: a triggered real exit whose quote read raised or was not a number, left open
     unmarked: int = 0
     realized_pnl: float = 0.0
     notes: list[str] = field(default_factory=list)
@@ -198,6 +199,8 @@ def monitor_positions(
     every null book. A triggered TIME-STOP with no sellable bid is still orphaned (§3c, #444).
     So a deferred profit-take has already passed ``sellable_bid`` and counts in ``deferred_sellable`` (#558); a
     deferred time-stop counts there when its bid clears the same floor (``mark_bound.bid_clears_floor``).
+    A real exit whose quote read raises or is not a number (#565) is left open and counted ``read_errors``; the pass
+    goes on to the next position.
     """
     exits = config.get("convexity_exits", {})
     profit_mult = float(exits.get("profit_take_multiple", 4.0))
@@ -318,6 +321,27 @@ def _sellable(pos, quote_provider, min_close_bid: float) -> bool:
         return True
 
 
+class _ExitReadError(Exception):
+    """#565: an exit-path quote read raised, or returned a value that is not a number. Raised only before anything is
+    sent or written, and caught in ``_exit_position``, which leaves that row open."""
+
+
+def _read_quote(read, contract: str):
+    """``read(contract)`` (an ``option_bid`` / ``option_mid``), with any error raised as ``_ExitReadError`` (#565)."""
+    try:
+        return read(contract)
+    except Exception as e:  # noqa: BLE001 — never sell or book on a quote we could not read
+        raise _ExitReadError(f"{contract} quote read raised: {e!r}") from e
+
+
+def _clears(bid, min_close_bid: float, contract: str) -> bool:
+    """``bid_clears_floor``, with a non-numeric bid raised as ``_ExitReadError`` (#565)."""
+    try:
+        return bid_clears_floor(bid, min_close_bid)
+    except Exception as e:  # noqa: BLE001 — a bid that is not a number is an unreadable bid, not an unsellable one
+        raise _ExitReadError(f"{contract} bid {bid!r} is not a number: {e!r}") from e
+
+
 def _exit_position(
     conn, pos, *, mid, entry_pc, contracts, reason, real_submit, broker, quote_provider,
     min_close_bid, today, as_of_iso, underlying_price_of, conv_map, res, counter, clock=None,
@@ -328,10 +352,35 @@ def _exit_position(
     ``counter`` is the trigger counter to bump ('profit_taken'/'time_stopped'). Realized P&L only
     accrues when the position is actually *booked closed* (an immediate fill, an in-DB book, or —
     later — a reconciled sell); a resting SELL_TO_CLOSE bumps ``res.closing`` and waits.
+
+    #565: a real-submit quote read that raises, or a bid that is not a number, leaves the row OPEN — nothing sent,
+    nothing booked, no orphan tag — counted in ``res.read_errors`` and logged; the pass goes on to the next position
+    and the next tick re-evaluates this one.
     """
     pid = int(pos["id"])
     contract = pos["contract_symbol"]
     setattr(res, counter, getattr(res, counter) + 1)
+    try:
+        _exit_real_or_sim(conn, pos, mid=mid, entry_pc=entry_pc, contracts=contracts, reason=reason,
+                          real_submit=real_submit, broker=broker, quote_provider=quote_provider,
+                          min_close_bid=min_close_bid, today=today, as_of_iso=as_of_iso,
+                          underlying_price_of=underlying_price_of, conv_map=conv_map, res=res, counter=counter,
+                          clock=clock)
+    except _ExitReadError as e:
+        setattr(res, counter, getattr(res, counter) - 1)    # nothing exited
+        res.read_errors += 1
+        log.warning("EXIT READ FAILED #%d %s (%s): %s — left open, nothing sent or booked; re-evaluated next tick",
+                    pid, contract, reason, e)
+
+
+def _exit_real_or_sim(
+    conn, pos, *, mid, entry_pc, contracts, reason, real_submit, broker, quote_provider,
+    min_close_bid, today, as_of_iso, underlying_price_of, conv_map, res, counter, clock=None,
+) -> None:
+    """The body of ``_exit_position`` (#565 split it out so a read error can leave the row open). Raises
+    ``_ExitReadError`` only before anything is sent or written."""
+    pid = int(pos["id"])
+    contract = pos["contract_symbol"]
 
     if real_submit and verticals.is_vertical(pos):
         if _exit_vertical(conn, pos, mid=mid, entry_pc=entry_pc, contracts=contracts, reason=reason, broker=broker,
@@ -345,8 +394,8 @@ def _exit_position(
                 mid=mid, today=today, as_of_iso=as_of_iso, res=res, counter=counter)
         return
     elif real_submit:
-        bid = quote_provider.option_bid(contract)
-        if bid_clears_floor(bid, min_close_bid):   # the one sellability test (#563: NaN never clears)
+        bid = _read_quote(quote_provider.option_bid, contract)
+        if _clears(bid, min_close_bid, contract):   # the one sellability test (#563: NaN never clears)
             coid = make_client_order_id("close", contract, str(today), attempt=state.close_attempts(pos))
             fill = broker.submit_paper(contract_symbol=contract, qty=contracts, side="sell",
                                        limit_price=round(float(bid), 2), client_order_id=coid)
@@ -437,11 +486,14 @@ def _exit_vertical(
     an unsellable single leg. A broker without a
     multi-leg path, or a refused order, leaves the position OPEN and pages once per position per day."""
     pid, contract, short = int(pos["id"]), pos["contract_symbol"], pos["short_contract_symbol"]
-    long_bid = quote_provider.option_bid(contract)
-    if not bid_clears_floor(long_bid, min_close_bid):   # #563: a NaN long bid must never price a close at NaN
+    long_bid = _read_quote(quote_provider.option_bid, contract)   # #565: a read error leaves it open (the caller)
+    if not _clears(long_bid, min_close_bid, contract):   # #563: a NaN long bid must never price a close at NaN
         return False
-    s_mid, s_bid = quote_provider.option_mid(short), quote_provider.option_bid(short)
-    s_ask = (2.0 * float(s_mid) - float(s_bid)) if (s_mid is not None and s_bid is not None) else None
+    s_mid, s_bid = _read_quote(quote_provider.option_mid, short), _read_quote(quote_provider.option_bid, short)
+    try:
+        s_ask = (2.0 * float(s_mid) - float(s_bid)) if (s_mid is not None and s_bid is not None) else None
+    except Exception as e:  # noqa: BLE001 — #565: a short-leg quote that is not a number
+        raise _ExitReadError(f"{short} short-leg mid {s_mid!r} / bid {s_bid!r} is not a number: {e!r}") from e
     credit = round(float(long_bid) - s_ask, 2) if s_ask is not None else None
     if credit is None or credit <= 0:
         credit = round(float(mid), 2) if mid and mid > 0 else None
