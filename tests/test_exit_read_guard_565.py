@@ -97,11 +97,12 @@ def test_a_non_numeric_time_stop_bid_leaves_that_row_open_and_the_pass_goes_on(c
     _assert_rest_ran(convexity_db, res, broker, p1, p2, p3, caplog)
 
 
-@pytest.mark.parametrize("leg", ["long_bid", "short_bid", "short_bid_junk"])
+@pytest.mark.parametrize("leg", ["long_bid", "long_bid_junk", "short_bid", "short_bid_junk"])
 def test_a_failed_vertical_leg_read_leaves_that_spread_open_and_the_pass_goes_on(convexity_db, caplog, leg):
     p1, p2, p3 = _three(convexity_db, first_short=NEAR_SHORT)
     mids = {NEAR_LONG: 0.15, NEAR_SHORT: 0.05, SECOND: 0.15, EXPIRING: 0.15}
-    bids = {NEAR_LONG: 0.10, NEAR_SHORT: ("n/a" if leg == "short_bid_junk" else 0.0), SECOND: 0.10}
+    bids = {NEAR_LONG: ("n/a" if leg == "long_bid_junk" else 0.10),
+            NEAR_SHORT: ("n/a" if leg == "short_bid_junk" else 0.0), SECOND: 0.10}
     raises = {"long_bid": {NEAR_LONG}, "short_bid": {NEAR_SHORT}}.get(leg, set())
     qp = _Raising(mids, bids, bid_raises=raises)
     broker = _SpreadBroker()
@@ -120,6 +121,7 @@ def test_a_profit_take_whose_second_bid_read_raises_is_left_open(convexity_db, c
     assert qp.bid_reads == [C, C]
     assert broker.sells == [] and res.read_errors == 1 and res.profit_taken == 0 and res.closing == 0
     assert _status(convexity_db)[pid][0] == "open"
+    assert any("EXIT READ FAILED" in r.getMessage() and f"#{pid} " in r.getMessage() for r in caplog.records)
 
 
 def test_a_clean_tick_counts_no_read_errors(convexity_db):
