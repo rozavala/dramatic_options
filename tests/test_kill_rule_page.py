@@ -71,7 +71,7 @@ def _note(conn, run_id):
 def test_a_trip_pages_once_and_notes_the_run(convexity_db, pages, rule):
     sent, _ = pages
     run_id = _run(convexity_db)
-    orchestrator._page_kill_rule_once(convexity_db, run_id, {}, _Clock(T0), dd_paged=False)
+    orchestrator._page_kill_rule_once(convexity_db, run_id, {}, _Clock(T0), dd_trip_paged=False)
     assert _kill_pages(sent) == [(orchestrator.KILL_RULE_PAGE, 1)]
     assert sent[0][1] == f"kill rule tripped: {DRY}"
     assert _note(convexity_db, run_id).endswith(f"kill_rule: TRIPPED ({DRY}); paged 2026-12-01")
@@ -79,18 +79,18 @@ def test_a_trip_pages_once_and_notes_the_run(convexity_db, pages, rule):
 
 def test_a_second_run_the_same_et_day_does_not_page_again(convexity_db, pages, rule):
     sent, _ = pages
-    orchestrator._page_kill_rule_once(convexity_db, _run(convexity_db), {}, _Clock(T0), dd_paged=False)
+    orchestrator._page_kill_rule_once(convexity_db, _run(convexity_db), {}, _Clock(T0), dd_trip_paged=False)
     second = _run(convexity_db)
-    orchestrator._page_kill_rule_once(convexity_db, second, {}, _Clock(T0 + timedelta(hours=5)), dd_paged=False)
+    orchestrator._page_kill_rule_once(convexity_db, second, {}, _Clock(T0 + timedelta(hours=5)), dd_trip_paged=False)
     assert len(_kill_pages(sent)) == 1                            # 01:50 UTC 12-02 is still 2026-12-01 ET (#480)
     assert _note(convexity_db, second).endswith("paged 2026-12-01 earlier")
 
 
 def test_the_next_et_day_pages_again(convexity_db, pages, rule):
     sent, _ = pages
-    orchestrator._page_kill_rule_once(convexity_db, _run(convexity_db), {}, _Clock(T0), dd_paged=False)
+    orchestrator._page_kill_rule_once(convexity_db, _run(convexity_db), {}, _Clock(T0), dd_trip_paged=False)
     orchestrator._page_kill_rule_once(convexity_db, _run(convexity_db), {}, _Clock(T0 + timedelta(days=1)),
-                                      dd_paged=False)
+                                      dd_trip_paged=False)
     assert len(_kill_pages(sent)) == 2
 
 
@@ -98,7 +98,7 @@ def test_not_tripped_never_pages_or_notes(convexity_db, pages, rule):
     sent, _ = pages
     rule["status"] = _status()
     run_id = _run(convexity_db)
-    orchestrator._page_kill_rule_once(convexity_db, run_id, {}, _Clock(T0), dd_paged=False)
+    orchestrator._page_kill_rule_once(convexity_db, run_id, {}, _Clock(T0), dd_trip_paged=False)
     assert sent == [] and "kill_rule" not in _note(convexity_db, run_id)
 
 
@@ -106,11 +106,11 @@ def test_an_undelivered_page_is_noted_and_resent_by_the_next_l1_that_day(convexi
     sent, delivered = pages
     delivered["ok"] = False
     first = _run(convexity_db)
-    orchestrator._page_kill_rule_once(convexity_db, first, {}, _Clock(T0), dd_paged=False)
+    orchestrator._page_kill_rule_once(convexity_db, first, {}, _Clock(T0), dd_trip_paged=False)
     assert _note(convexity_db, first).endswith("page NOT delivered 2026-12-01")
     delivered["ok"] = True
     second = _run(convexity_db)
-    orchestrator._page_kill_rule_once(convexity_db, second, {}, _Clock(T0), dd_paged=False)
+    orchestrator._page_kill_rule_once(convexity_db, second, {}, _Clock(T0), dd_trip_paged=False)
     assert len(_kill_pages(sent)) == 2 and _note(convexity_db, second).endswith("paged 2026-12-01")
 
 
@@ -119,10 +119,10 @@ def test_the_drawdown_latch_page_is_this_trip_when_the_drawdown_leg_alone_trippe
     sent, _ = pages
     rule["status"] = _status(DD)
     run_id = _run(convexity_db)
-    orchestrator._page_kill_rule_once(convexity_db, run_id, {}, _Clock(T0), dd_paged=True)
+    orchestrator._page_kill_rule_once(convexity_db, run_id, {}, _Clock(T0), dd_trip_paged=True)
     assert sent == []
     assert _note(convexity_db, run_id).endswith(f"({DD}; the drawdown latch paged it); paged 2026-12-01")
-    orchestrator._page_kill_rule_once(convexity_db, _run(convexity_db), {}, _Clock(T0), dd_paged=False)
+    orchestrator._page_kill_rule_once(convexity_db, _run(convexity_db), {}, _Clock(T0), dd_trip_paged=False)
     assert sent == []                                             # counts as the day's page
 
 
@@ -131,21 +131,21 @@ def test_a_dry_leg_trip_still_pages_when_the_drawdown_latch_paged(convexity_db, 
     sent, _ = pages
     for status in (_status(DRY), _status(DD, DRY)):
         rule["status"] = status
-        orchestrator._page_kill_rule_once(convexity_db, _run(convexity_db), {}, _Clock(T0), dd_paged=True)
+        orchestrator._page_kill_rule_once(convexity_db, _run(convexity_db), {}, _Clock(T0), dd_trip_paged=True)
         convexity_db.execute("UPDATE runs SET note = 'x'")      # forget the day's page between the two cases
     assert len(_kill_pages(sent)) == 2
 
 
 def test_a_failing_state_read_or_page_never_raises(convexity_db, monkeypatch, rule):
     rule["status"] = RuntimeError("db locked")
-    orchestrator._page_kill_rule_once(convexity_db, _run(convexity_db), {}, _Clock(T0), dd_paged=False)
+    orchestrator._page_kill_rule_once(convexity_db, _run(convexity_db), {}, _Clock(T0), dd_trip_paged=False)
 
     def boom(*a, **k):
         raise RuntimeError("pushover down")
 
     rule["status"] = _status(DRY)
     monkeypatch.setattr(orchestrator.notify, "send", boom)
-    orchestrator._page_kill_rule_once(convexity_db, _run(convexity_db), {}, _Clock(T0), dd_paged=False)
+    orchestrator._page_kill_rule_once(convexity_db, _run(convexity_db), {}, _Clock(T0), dd_trip_paged=False)
 
 
 # ── through run_once (live branch, fake Alpaca client, council off) ───────────────────────────────────────────
@@ -233,7 +233,7 @@ def test_run_once_a_drawdown_trip_the_latch_pages_on_the_tick_is_not_resent(live
     live.delivered["ok"] = False
     live.run([True, False], monitor_only=False)                   # latch stubbed False: kill page undelivered
     live.delivered["ok"] = True
-    monkeypatch.setattr(orchestrator, "_page_drawdown_warn", lambda *a, **k: True)   # the latch delivers
+    monkeypatch.setattr(orchestrator, "_page_drawdown_warn", lambda *a, **k: "tripped")   # the latch delivers
     live.run([True], monitor_only=True)
     assert len(_kill_pages(live.sent)) == 1                       # only the undelivered L1 try
     note = state.connect(live.path).execute("SELECT note FROM runs ORDER BY id DESC LIMIT 1").fetchone()["note"]
@@ -246,7 +246,7 @@ def _undelivered(conn, pages_):
     sent, delivered = pages_
     delivered["ok"] = False
     first = _run(conn)
-    orchestrator._page_kill_rule_once(conn, first, {}, _Clock(T0), dd_paged=False)
+    orchestrator._page_kill_rule_once(conn, first, {}, _Clock(T0), dd_trip_paged=False)
     delivered["ok"] = True
     return first
 
@@ -256,7 +256,7 @@ def test_resend_skips_a_drawdown_only_trip_the_latch_paged_but_resends_a_dry_tri
     rule["status"] = _status(DD)
     _undelivered(convexity_db, pages)
     tick = _run(convexity_db)
-    assert orchestrator._resend_undelivered_read_pages(convexity_db, tick, T0, dd_paged=True) == 0
+    assert orchestrator._resend_undelivered_read_pages(convexity_db, tick, T0, dd_trip_paged=True) == 0
     assert _note(convexity_db, tick).endswith("the drawdown latch paged it); paged 2026-12-01")
     assert orchestrator._resend_undelivered_read_pages(convexity_db, _run(convexity_db), T0) == 0   # stays paged
     assert len(_kill_pages(sent)) == 1
@@ -265,7 +265,7 @@ def test_resend_skips_a_drawdown_only_trip_the_latch_paged_but_resends_a_dry_tri
     sent.clear()
     rule["status"] = _status(DD, DRY)
     _undelivered(convexity_db, pages)
-    assert orchestrator._resend_undelivered_read_pages(convexity_db, _run(convexity_db), T0, dd_paged=True) == 1
+    assert orchestrator._resend_undelivered_read_pages(convexity_db, _run(convexity_db), T0, dd_trip_paged=True) == 1
     assert len(_kill_pages(sent)) == 2
 
 
@@ -285,7 +285,7 @@ def test_a_failed_debounce_read_pages_rather_than_stay_silent(convexity_db, page
 
     monkeypatch.setattr(orchestrator, "_read_failure_status", boom)
     run_id = _run(convexity_db)
-    orchestrator._page_kill_rule_once(convexity_db, run_id, {}, _Clock(T0), dd_paged=False)
+    orchestrator._page_kill_rule_once(convexity_db, run_id, {}, _Clock(T0), dd_trip_paged=False)
     assert _kill_pages(sent) == [(orchestrator.KILL_RULE_PAGE, 1)]
     assert _note(convexity_db, run_id).endswith("paged 2026-12-01")
 
@@ -379,7 +379,7 @@ def test_behavioural_unset_equity_pages_at_the_post_cycle_site(live, rule, monke
 
 def test_behavioural_the_latch_result_reaches_the_helper(live, rule, monkeypatch):
     """1d paged this cycle + drawdown-only trip → run_once sends no second page."""
-    monkeypatch.setattr(orchestrator, "_page_drawdown_warn", lambda *a, **k: True)
+    monkeypatch.setattr(orchestrator, "_page_drawdown_warn", lambda *a, **k: "tripped")
     rule["status"] = _status(DD)
     live.run([True, False], monitor_only=False)
     assert _kill_pages(live.sent) == []
@@ -399,9 +399,9 @@ def test_the_halt_page_title_names_the_cause():
 
 def test_the_page_is_sent_before_the_entry_gate_the_council_and_the_re_check():
     src = inspect.getsource(orchestrator.run_once)
-    call = "_page_kill_rule_once(conn, run_id, config, clock, dd_paged=dd_paged)"
+    call = "_page_kill_rule_once(conn, run_id, config, clock, dd_trip_paged=dd_trip_paged)"
     assert src.count(call) == 1
-    assert (src.index("dd_paged = _page_drawdown_warn(") < src.index("if not monitor_only:") < src.index(call)
+    assert (src.index("dd_trip_paged = _page_drawdown_warn(") < src.index("if not monitor_only:") < src.index(call)
             < src.index("allowed, why = entries_allowed(")
             < src.index('if config.get("council", {}).get("enabled", False):')
             < src.index("if _confirm_open_after_council("))
@@ -409,7 +409,82 @@ def test_the_page_is_sent_before_the_entry_gate_the_council_and_the_re_check():
 
 def test_the_resend_runs_after_the_drawdown_latch():
     src = inspect.getsource(orchestrator.run_once)
-    resend = "_resend_undelivered_read_pages(conn, run_id, clock.now(), dd_paged=dd_paged)"
+    resend = "_resend_undelivered_read_pages(conn, run_id, clock.now(), dd_trip_paged=dd_trip_paged)"
     assert src.count("_resend_undelivered_read_pages(") == 1
-    assert src.index("dd_paged = _page_drawdown_warn(") < src.index(resend) < src.index("if not monitor_only:")
+    assert src.index("dd_trip_paged = _page_drawdown_warn(") < src.index(resend) < src.index("if not monitor_only:")
     assert orchestrator._READ_FAILURE_PAGES[orchestrator._KILL_NOTE] == orchestrator.KILL_RULE_PAGE
+
+
+# ── delta review of #568: D1 (only the latch's TRIP page dedupes), D4 (NYSE trading days only) ─────────────────
+
+def test_the_latch_reports_which_level_it_paged(convexity_db, tmp_path, pages):
+    """D1: ``_page_drawdown_warn`` names the level whose page went out; only "tripped" is the kill rule's page."""
+    cfg = {"convexity_book": {"account_equity": 100_000.0, "book_fraction": 0.10},
+           "kill_rule": {"book_drawdown_halt": 0.20}, "database": {"path": str(tmp_path / "real.db")}}
+    pid = state.record_convexity_position(
+        convexity_db, run_id=None, opened_at="2026-01-01T00:00:00+00:00", theme="t", symbol="FCX",
+        direction="bullish", structure_kind="long_call", contract_symbol="FCXC", expiry="2026-12-18", strike=80.0,
+        dte=270, moneyness=0.25, contracts=1, entry_premium_per_contract=10_000.0, total_premium=10_000.0)
+    state.mark_convexity_position(convexity_db, pid, mark=88.0, as_of="2026-06-01T00:00:00+00:00")   # 12%
+    assert orchestrator._page_drawdown_warn(convexity_db, cfg, demo=False) == "warn"
+    state.mark_convexity_position(convexity_db, pid, mark=79.0, as_of="2026-06-02T00:00:00+00:00")   # 21%
+    assert orchestrator._page_drawdown_warn(convexity_db, cfg, demo=False) == "tripped"
+    pages[1]["ok"] = False
+    state.mark_convexity_position(convexity_db, pid, mark=95.0, as_of="2026-06-03T00:00:00+00:00")   # re-arm
+    orchestrator._page_drawdown_warn(convexity_db, cfg, demo=False)
+    state.mark_convexity_position(convexity_db, pid, mark=79.0, as_of="2026-06-04T00:00:00+00:00")
+    assert orchestrator._page_drawdown_warn(convexity_db, cfg, demo=False) is None                     # undelivered
+
+
+def test_run_once_a_warn_page_does_not_stand_in_for_the_kill_page_in_cycle(live, rule, monkeypatch):
+    """D1: a drawdown-only trip whose cycle delivered only the 10% WARN page still gets the kill page."""
+    monkeypatch.setattr(orchestrator, "_page_drawdown_warn", lambda *a, **k: "warn")
+    rule["status"] = _status(DD)
+    live.run([True, False], monitor_only=False)
+    assert _kill_pages(live.sent) == [(orchestrator.KILL_RULE_PAGE, 1)]
+
+
+def test_run_once_a_warn_page_on_a_later_tick_does_not_swallow_the_resend(live, rule, monkeypatch):
+    """D1, the reviewer's sequence: a drawdown-only trip at L1 with both pages undelivered; by the next tick the book
+    recovered to 12% and the latch delivers "Book drawdown warning" — the kill page is still re-sent."""
+    rule["status"] = _status(DD)
+    live.delivered["ok"] = False
+    live.run([True, False], monitor_only=False)
+    live.delivered["ok"] = True
+    monkeypatch.setattr(orchestrator, "_page_drawdown_warn", lambda *a, **k: "warn")
+    live.run([True], monitor_only=True)
+    assert len(_kill_pages(live.sent)) == 2                       # the undelivered L1 try, then the re-send
+
+
+def test_no_page_on_a_weekend_or_an_nyse_holiday(convexity_db, pages, rule):
+    """D4: a Persistent=true catch-up (or any run) on a non-trading ET day never pages."""
+    from datetime import UTC, datetime
+
+    sent, _ = pages
+    for when in (datetime(2026, 12, 5, 20, 50, tzinfo=UTC),      # Saturday
+                 datetime(2026, 12, 25, 20, 50, tzinfo=UTC),     # Christmas Day
+                 datetime(2026, 12, 8, 1, 0, tzinfo=UTC)):       # 20:00 ET Monday 12-07 is a trading day…
+        orchestrator._page_kill_rule_once(convexity_db, _run(convexity_db), {}, _Clock(when), dd_trip_paged=False)
+    assert len(_kill_pages(sent)) == 1                            # …so only that one pages (the ET date decides)
+
+
+def test_a_trading_day_catch_up_pages_that_days_page_once(convexity_db, pages, rule):
+    """D4: a catch-up at 02:00 ET on a trading day sends that day's page; that day's L1 is then debounced."""
+    from datetime import UTC, datetime
+
+    sent, _ = pages
+    catch_up = datetime(2026, 12, 2, 7, 0, tzinfo=UTC)          # Wed 2026-12-02 02:00 ET
+    orchestrator._page_kill_rule_once(convexity_db, _run(convexity_db), {}, _Clock(catch_up), dd_trip_paged=False)
+    orchestrator._page_kill_rule_once(convexity_db, _run(convexity_db), {}, _Clock(catch_up + timedelta(hours=13, minutes=50)),
+                                      dd_trip_paged=False)
+    assert len(_kill_pages(sent)) == 1
+
+
+def test_run_once_on_a_weekend_never_pages(live, rule, monkeypatch):
+    class _Saturday(LiveClock):
+        def now(self):
+            return T0 + timedelta(days=4)                         # Sat 2026-12-05
+
+    monkeypatch.setattr(orchestrator, "LiveClock", _Saturday)
+    live.run([False], monitor_only=False)
+    assert _kill_pages(live.sent) == [] and rule["reads"] == 0
