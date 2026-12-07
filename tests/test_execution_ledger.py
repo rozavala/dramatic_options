@@ -96,3 +96,31 @@ def test_each_carry_attempt_names_its_contract_and_any_switch(convexity_db):
     a0, a1 = row["attempts"]
     assert a0["switched_from"] == sw and a1["switched_from"] is None
     assert a0["contract"] == a1["contract"] == "SMCI270617C00020000" and a0["contracts"] == 5
+
+
+def test_the_cli_marks_a_switched_attempt_with_both_legs(convexity_db, capsys):
+    """#546 review F2/F3: the ledger CLI prints ``[old→new]`` with a vertical's two legs (``+L/-S``) and each
+    attempt carries its short leg."""
+    import execution_ledger
+
+    c = convexity_db
+    p = _approval(c, "BIG", "2026-11-03T20:45:00+00:00")
+    l1 = _order(c, p, "BIG", "2026-11-03T20:45:00+00:00", status="pending", exit_reason="carry_lapsed")
+    sw = {"id": l1, "contract": "BIG270617C00020000", "short": "BIG270617C00030000", "qty": 5, "limit": 1.50,
+          "reason": "structure: vertical → naked"}
+    _order(c, p, "BIG", "2026-11-04T15:00:00+00:00", status="pending", px=1.55, exit_reason="carry_lapsed",
+           rationale={"carry": {"of": l1, "step": 0, "limit": 1.55, "switched_from": sw}},
+           decision="carry-submit-pending")
+    sw1 = {"id": l1 + 1, "contract": "BIG270617C00020000", "qty": 5, "limit": 1.55, "reason": "structure: naked → vertical"}
+    a1 = _order(c, p, "BIG", "2026-11-04T16:00:00+00:00", status="pending", px=1.60, exit_reason="carry_lapsed",
+                rationale={"carry": {"of": l1, "step": 1, "limit": 1.60, "switched_from": sw1}},
+                decision="carry-submit-pending")
+    c.execute("UPDATE convexity_positions SET short_contract_symbol = 'BIG270617C00025000' WHERE id = ?", (a1,))
+    c.commit()
+    (row,) = [r for r in build_ledger(c) if r["symbol"] == "BIG"]
+    assert [a["short_contract"] for a in row["attempts"]] == [None, "BIG270617C00025000"]
+    path = c.execute("PRAGMA database_list").fetchone()[2]
+    assert execution_ledger.main(["--db", path]) == 0
+    out = capsys.readouterr().out
+    assert "0@1.55:cancelled[+BIG270617C00020000/-BIG270617C00030000→BIG270617C00020000]" in out
+    assert "1@1.6:cancelled[BIG270617C00020000→+BIG270617C00020000/-BIG270617C00025000]" in out

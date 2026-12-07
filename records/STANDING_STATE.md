@@ -1,6 +1,6 @@
 # STANDING STATE — the relay sync header
 
-**as_of: 2026-12-06T15:30Z · supersedes: 2026-11-29T15:30Z · **Sunday W49** (`records/2026-12-06_sunday_w49.md`): **boundary B is merged and deployed (#510/#519/#525/#526 + #557/#560/#564; DEV `fc81fff` = main); the frame move `frame-880e893e1660` → `frame-a4f963302d10` is first stamped at L0 #2314 (12-06), registered; its first council L1 is Mon 12-07; the model refresh did not ride (after 12-18)** · the PROD rehearsal ended 12-05 and PROD is inert (0 timers) · new real-book backfill UUUU #20 (filled 12-02 via carry, 10× `UUUU270716P00005000` @0.94, $940; include=F read) · the 11-30 L1 failed closed on #554 (fixed by #557) · L0 #2314 scanned 49, surfaced 3 bulls (NTSK/PWR/RTX, all re-surfaced), 8 bears dormant as forecast; active 36 · expressible **25 of 49** on the Sunday probe (17 under the cap); TITN gained Aug-27 (its 12-19 cliff is gone) · miss sweep #12 (the first under the 40% ceiling) universe 22/22, market 25/22 · no pin expired · bench 0 of 12 · DEV rebooted 12-03 (operator) and **12-04 00:04:53 with no shutdown sequence** · PROD `ab6d309`, 14 PRs behind, inert. **#546 standing rule given 12-07: option A (record + log each switch).** On top of the 11-12 → 12-05 rulings (kill rule, boundary B, #456 Arm A, look A, #464 B, #444 off-cycle, #546 carry, the rehearsal and its result).**
+**as_of: 2026-12-06T15:30Z · supersedes: 2026-11-29T15:30Z · **Sunday W49** (`records/2026-12-06_sunday_w49.md`): **boundary B is merged and deployed (#510/#519/#525/#526 + #557/#560/#564; DEV `fc81fff` = main); the frame move `frame-880e893e1660` → `frame-a4f963302d10` is first stamped at L0 #2314 (12-06), registered; its first council L1 is Mon 12-07; the model refresh did not ride (after 12-18)** · the PROD rehearsal ended 12-05 and PROD is inert (0 timers) · new real-book backfill UUUU #20 (filled 12-02 via carry, 10× `UUUU270716P00005000` @0.94, $940; include=F read) · the 11-30 L1 failed closed on #554 (fixed by #557) · L0 #2314 scanned 49, surfaced 3 bulls (NTSK/PWR/RTX, all re-surfaced), 8 bears dormant as forecast; active 36 · expressible **25 of 49** on the Sunday probe (17 under the cap); TITN gained Aug-27 (its 12-19 cliff is gone) · miss sweep #12 (the first under the 40% ceiling) universe 22/22, market 25/22 · no pin expired · bench 0 of 12 · DEV rebooted 12-03 (operator) and **12-04 00:04:53 with no shutdown sequence** · PROD `ab6d309`, 14 PRs behind, inert. **#546 standing rule given 12-07 (option A).** On top of the 11-12 → 12-05 rulings (kill rule, boundary B, #456 Arm A, look A, #464 B, #444 off-cycle, #546 carry, the rehearsal and its result).**
 
 Maintained by CC; updated on every ruling, clock change, staged-PR change, or pending-act change.
 **Relay rule (both directions): a strategy question or advice arriving WITHOUT this header, or carrying an
@@ -8,11 +8,13 @@ Maintained by CC; updated on every ruling, clock change, staged-PR change, or pe
 The header's absence is itself a signal.
 
 ## Rulings in force
-- **Operator word 2026-12-07 (#546): option A — a carry may re-select its contract at any step; each switch is
-  recorded (`carry.switched_from`) and logged. No stamp.** Selection, sizing, limits, gating and caps are unchanged;
-  `switched_from` names the previous attempt's (or the L1's) contract, qty and limit, plus a reason label (e.g.
-  `tenor floor: 179d < 180d`), and the execution ledger shows each attempt's contract. Record-keeping only, so it
-  lands inside the 12-07 → 12-18 stamp freeze.
+- **Operator word 2026-12-07 (#546; "let's follow your recommendations"): option A — a carry may re-select its
+  contract at any step; each switch is recorded (`carry.switched_from`) and logged. No stamp.** Selection, sizing,
+  limits, gating, vetoes and caps are unchanged. A placed attempt's `carry.switched_from` names the previous
+  attempt's (or the L1's) contract, short leg, qty and limit, plus a reason label (e.g. `tenor floor: 179d < 180d`,
+  `structure: vertical → naked`). A re-selection that ends in a veto is on file in that eval row's
+  `selection.carry_switch`. The execution ledger shows each attempt's legs. Record-keeping only, so it lands inside
+  the 12-07 → 12-18 stamp freeze.
 - **PROD paper rehearsal DONE and PROD returned to INERT 2026-12-05 ~17:35 UTC** (`records/2026-12-05_prod_paper_rehearsal_result.md`):
   PROD reproduced DEV's deterministic pipeline on every day both ran, with 0 rate-limit lines and 0 failed units on
   PROD. The one divergence (AG on PROD vs UUUU on DEV) came from DEV's 11-30 Alpaca hang (#554). PROD is back to

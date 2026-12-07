@@ -149,8 +149,10 @@ def run_paper_cycle(
     differs (``mid + fraction × (ask − mid)``, never above the ask), its order id gets a ``-c<step>`` suffix and
     its rationale records the carry. ``None`` = the ordinary L1 path, unchanged. An optional ``"prev"``
     (``{"id", "contract", "short", "qty", "limit", "expiry"}``, #546) is the previous attempt's (or the L1's)
-    contract: when this attempt selects a different one, the rationale records ``carry.switched_from`` and one INFO
-    line is logged. It is read only after the order is placed; it never changes what is selected, sized or priced.
+    contract: when this attempt selects a different one, the attempt's eval rows record ``selection.carry_switch``
+    (so a re-selection that ends in a veto is still on file), a placed attempt's rationale records
+    ``carry.switched_from``, and one INFO line is logged. It feeds the record only; it never changes what is
+    selected, sized, priced or vetoed.
     """
     result = CycleResult()
     as_of_dt = clock.now()
@@ -336,20 +338,26 @@ def _quote(c) -> dict:
     return {"bid": bid, "ask": ask, "mid": round(mid, 4) if mid else None, "spread_pct": spr}
 
 
-def _carry_switch(prev, contract: str, short: str | None, expiry, as_of, gate: dict) -> dict | None:
+def _carry_switch(prev, contract: str, short: str | None, expiry, as_of, gate: dict, *,
+                  short_known: bool = True) -> dict | None:
     """#546 (operator's option A, 2026-12-07): a carry step may re-select its contract; when the contract (or a
     vertical's short leg) differs from ``prev`` (the previous attempt's, or the L1's), return what it switched from
-    (``id``, ``contract``, ``qty``, ``limit``, the ``short`` leg when there was one) and a ``reason``; None when it
-    is the same, or ``prev`` is absent. Record-only: called after the order is placed, never raises."""
+    (``id``, ``contract``, ``qty``, ``limit``, the ``short`` leg when there was one, as plain str/int/float) and a
+    ``reason``; None when it is the same, or ``prev`` is absent. ``short_known=False`` (before the vertical step
+    has run) compares the long contract only. Record-only: it never raises and never feeds a decision."""
     try:
-        if not prev or (prev.get("contract") == contract and (prev.get("short") or None) == (short or None)):
+        if not prev:
             return None
-        out = {"id": prev.get("id"), "contract": prev.get("contract"), "qty": prev.get("qty"),
-               "limit": prev.get("limit")}
-        if prev.get("short"):
-            out["short"] = prev["short"]
+        p_long, p_short = _s(prev.get("contract")), _s(prev.get("short"))
+        if p_long == contract and (not short_known or p_short == (short or None)):
+            return None
+        out = {"id": _i(prev.get("id")), "contract": p_long, "qty": _i(prev.get("qty")), "limit": _f(prev.get("limit"))}
+        if p_short:
+            out["short"] = p_short
         reason = "re-selection"
-        if prev.get("contract") == contract:
+        if short_known and bool(p_short) != bool(short):
+            reason = "structure: vertical → naked" if p_short else "structure: naked → vertical"
+        elif p_long == contract:
             reason = "re-selection (short leg)"
         else:
             try:   # the reason is a best-effort label; an unreadable expiry leaves the plain "re-selection"
@@ -366,9 +374,60 @@ def _carry_switch(prev, contract: str, short: str | None, expiry, as_of, gate: d
                 pass
         out["reason"] = reason
         return out
-    except Exception as e:  # noqa: BLE001 — the switch record is forensic only; the order is already placed
+    except Exception as e:  # noqa: BLE001 — the switch record is forensic only
         log.warning("carry switch record failed (%s): %s", contract, e)
         return None
+
+
+def _s(v) -> str | None:
+    return None if v is None or v == "" else str(v)
+
+
+def _i(v) -> int | None:
+    try:
+        return int(v)
+    except (TypeError, ValueError):
+        return None
+
+
+def _f(v) -> float | None:
+    try:
+        return float(v)
+    except (TypeError, ValueError):
+        return None
+
+
+def switch_line(intent_id, step, switch: dict, contract: str, short: str | None, qty, limit, outcome: str) -> str:
+    """The one INFO line a carry switch logs (#546): ``carry switch #<intent> step <k>: <old> → <new> (<reason>)``."""
+    def px(v) -> str:
+        v = _f(v)
+        return "?" if v is None else f"{v:.2f}"
+    return (f"carry switch #{intent_id} step {step}: {legs(switch.get('contract'), switch.get('short'))} "
+            f"{switch.get('qty')}x@{px(switch.get('limit'))} → {legs(contract, short)}"
+            + (f" {qty}x@{px(limit)}" if qty is not None else "")
+            + f" ({switch.get('reason')}) [{outcome}, from #{switch.get('id')}]")
+
+
+def legs(contract, short=None) -> str:
+    """A structure's legs as one label: ``C`` for a naked contract, ``+C/-S`` for a vertical."""
+    return f"+{contract}/-{short}" if short else str(contract)
+
+
+def _with_switch(selection: dict | None, switch: dict | None, walk: dict | None, contract: str,
+                 short: str | None, *, short_known: bool) -> dict | None:
+    """The eval row's ``selection`` with the carry switch folded in (#546 review F1), so a re-selection that ends in
+    a veto still leaves the contract it selected and what it replaced in the survivorship log."""
+    try:
+        if switch is None or walk is None:
+            return selection
+        sel = {"of": _i(walk.get("intent_id")), "step": _i(walk.get("step")), "contract": _s(contract),
+               "switched_from": switch}
+        if short_known:
+            sel["short"] = _s(short)
+        return {**(selection or {}), "carry_switch": sel}
+    except Exception as e:  # noqa: BLE001 — record-only
+        log.warning("carry switch selection record failed: %s", e)
+        return selection
 
 
 def _process_theme(
@@ -459,6 +518,13 @@ def _process_theme(
     if selection:
         log.info("Strike fallback %s: chose %s; nearer refused %s", theme.symbol, structure.contract.symbol,
                  "; ".join(f"{sym} ({', '.join(why)})" for sym, why in structure.refused_nearer))
+    # #546: a carry step that re-selects records the switch on every row this evaluation writes (record-only). The
+    # short leg is unknown until the vertical step, so until then only the long contract is compared.
+    prev, base_selection, switch = (walk or {}).get("prev"), selection, None
+    if prev:
+        switch = _carry_switch(prev, structure.contract.symbol, None, structure.contract.expiry, as_of, gate,
+                               short_known=False)
+        selection = _with_switch(base_selection, switch, walk, structure.contract.symbol, None, short_known=False)
 
     # 2. The IV / cheap-convexity gate (the hard veto).
     verdict = is_cheap_convexity(
@@ -542,6 +608,10 @@ def _process_theme(
             reasons=[f"naked contract over the per-name cap and no vertical: {vwhy}"], selection=selection,
         )
         return
+    if prev:   # the structure is now settled (naked or vertical): compare both legs
+        short_sym = vert.short.symbol if vert is not None else None
+        switch = _carry_switch(prev, structure.contract.symbol, short_sym, structure.contract.expiry, as_of, gate)
+        selection = _with_switch(base_selection, switch, walk, structure.contract.symbol, short_sym, short_known=True)
 
     # 3. Sizing under the frozen caps. FINE cluster check first — a cluster with room but < one
     # contract records the structural veto-cluster-cap (not a generic veto-sizing); otherwise the
@@ -689,11 +759,8 @@ def _process_theme(
                                  "short_moneyness": round(vert.short_moneyness, 4), "width": vert.width,
                                  "naked_premium": round(structure.entry_premium, 4),
                                  "short_quote": _quote(vert.short)}
-    switch = None
     if walk is not None:
         rationale["carry"] = {"of": walk.get("intent_id"), "step": int(walk.get("step", 0)), "limit": entry_px}
-        switch = _carry_switch(walk.get("prev"), structure.contract.symbol,
-                               vert.short.symbol if vert is not None else None, structure.contract.expiry, as_of, gate)
         if switch is not None:
             rationale["carry"]["switched_from"] = switch
     pos_id = state.record_convexity_position(
@@ -708,10 +775,6 @@ def _process_theme(
         short_contract_symbol=(vert.short.symbol if vert is not None else None),
         short_strike=(vert.short.strike if vert is not None else None),
     )
-    if switch is not None:
-        log.info("carry switch #%s step %s: %s %sx@%s → %s %sx@%.2f (%s) [attempt #%s, from #%s]",
-                 walk.get("intent_id"), walk.get("step"), switch["contract"], switch["qty"], switch["limit"],
-                 structure.contract.symbol, sizing.contracts, entry_px, switch["reason"], pos_id, switch["id"])
     if getattr(fill, "unknown", False):   # #554 review: journalled under its reference, dated at the send
         state.note_unknown_submit(conn, pos_id, ref=str(fill.order_id), at=sent_at)
         from clock import et_date
@@ -745,6 +808,13 @@ def _process_theme(
         sizing.contracts, structure.contract.symbol, fill.price,
         structure.moneyness * 100, structure.dte, theme.thesis[:60],
     )
+    if walk is not None and switch is not None:
+        try:   # record-only: a formatting fault must never reach the per-theme error path (a retried carry step)
+            log.info("%s", switch_line(walk.get("intent_id"), walk.get("step"), switch, structure.contract.symbol,
+                                       vert.short.symbol if vert is not None else None, sizing.contracts, entry_px,
+                                       f"attempt #{pos_id}"))
+        except Exception as e:  # noqa: BLE001
+            log.warning("carry switch line failed: %s", e)
     # A real order is resting at the broker: page it as it happens (2026-10-27 — HL's first above-floor order since
     # July was submitted and cancelled unfilled 12 minutes later, and the operator learned of it from the grade).
     if pending and (walk is None or int(walk.get("step", 0)) == 0):   # a carry pages its first attempt only
