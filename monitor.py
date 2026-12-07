@@ -129,7 +129,7 @@ class MonitorResult:
     mark_only_cause: str = "market closed"   # why this pass is mark-only, for the deferral log (#558)
     orphaned: int = 0         # §3c (#444): a triggered exit with no sellable bid, left OPEN and tagged orphaned
     pt_unsellable_bid: int = 0   # #537: a profit-take triggered with its bid under min_close_bid, not acted on (open)
-    read_errors: int = 0      # #565: a triggered real exit whose quote read raised or was not a number, left open
+    read_errors: int = 0      # #565: a triggered real exit whose quote read raised or was non-numeric: open, paged
     unmarked: int = 0
     realized_pnl: float = 0.0
     notes: list[str] = field(default_factory=list)
@@ -354,8 +354,9 @@ def _exit_position(
     later — a reconciled sell); a resting SELL_TO_CLOSE bumps ``res.closing`` and waits.
 
     #565: a real-submit quote read that raises, or a bid that is not a number, leaves the row OPEN — nothing sent,
-    nothing booked, no orphan tag — counted in ``res.read_errors`` and logged; the pass goes on to the next position
-    and the next tick re-evaluates this one.
+    nothing booked, no orphan tag — counted in ``res.read_errors``, logged, and paged once per position per ET day
+    ("EXIT READ FAILED"; the only write is that page's ``paged`` stamp); the pass goes on to the next position and the
+    next tick re-evaluates this one. Broker and journalling errors are not caught here: they still propagate.
     """
     pid = int(pos["id"])
     contract = pos["contract_symbol"]
@@ -371,6 +372,10 @@ def _exit_position(
         res.read_errors += 1
         log.warning("EXIT READ FAILED #%d %s (%s): %s — left open, nothing sent or booked; re-evaluated next tick",
                     pid, contract, reason, e)
+        # main's crash paged via the unit's OnFailure every tick; a row left open on a persistently unreadable quote
+        # must not sit silently to expiry (#569 review F1). Once per position per ET day, stamped on delivery.
+        _page_once(conn, pos, today, "EXIT READ FAILED",
+                   f"#{pid} {contract} {reason}: {e}. Left open, nothing sent; re-evaluated each tick.")
 
 
 def _exit_real_or_sim(
