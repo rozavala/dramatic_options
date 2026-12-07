@@ -15,7 +15,13 @@ the shadow marks) are whatever the NEWEST memory banner and `records/STANDING_ST
 that differs from the newest banner is a FINDING unless STANDING_STATE records a dated change that explains it.
 
 0. If today is not a US market day, report that and stop. If `MAX(run_id) FROM council_proposals` is the run the newest
-   banner already graded, report "already graded" and stop.
+   banner already graded, report "already graded" and stop — but first read today's L1 `runs` row note (an L1 whose
+   market read failed holds no council, so it lands here): each `market_read: FAILED …`, `entries DROPPED: …` or
+   `exits DEFERRED: …` segment (the ENTRIES SKIPPED / ENTRIES DROPPED / EXIT DEFERRED pages, #558) is a FINDING; quote
+   it with its tail, "paged <date>" (delivered) or "page NOT delivered <date>". Also any open or closing
+   `convexity_positions` row whose rationale `paged` map holds today for "ORDER OUTCOME UNKNOWN" or "CLOSE ENDED BY
+   VENUE — retrying" (#554; the stamp is written only on delivery, so a journal line for one with no stamp today is
+   "page NOT delivered").
 1. `journalctl -u dramatic-options-l1 --since "$(date -u +%F) 19:40" --no-pager -q` (explicit date): count
    "call failed (attempt" lines; read the Marker refresh, Expressible-first, Cheap-reserve, Coverage meter, Council,
    cost-ledger, parse-health, Corpus refetch, fundamentals-staleness, Quote (spreads), Cycle, dual-read, null-book
@@ -57,7 +63,9 @@ that differs from the newest banner is a FINDING unless STANDING_STATE records a
    Direction coherence: `direction_coherence.parse_summary`; `dashboard_data.direction_coherence_panel(conn)`
    reached_despite_withheld must be empty. Stale fundamentals: only names already known in the banner are expected.
    Foreign-quantity vetoes: any is a finding. Null books: any booking. Dual-read: record_ok, wing_mismatch, flips,
-   pages; names that gain or lose structure vs the previous run. NVDA opra canary vs 1.0; the watched shadow marks;
+   pages; names that gain or lose structure vs the previous run. NVDA opra canary vs 1.0 (its wing, with ETN, PL,
+   RKLB and VRT's, flipped from a call to a put on 2026-12-07 when 12-1 month momentum changed sign: prints from 12-07
+   on are a new put-side series, never compared with the earlier call-side prints); the watched shadow marks;
    `dashboard_data.book_pnl(conn)`; `dashboard_data.spend_panel(conn, config)`.
 3. Box: live checkout HEAD = origin/main; no failed units; the app answers 200 at
    https://all-options-dev.tail57521e.ts.net:8602/; installed `/etc/systemd/system/dramatic-options-{l0,l1,l2,post-l1}.service`
