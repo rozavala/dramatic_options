@@ -12,9 +12,9 @@ The header's absence is itself a signal.
   contract at any step; each switch is recorded (`carry.switched_from`) and logged. No stamp.** Selection, sizing,
   limits, gating, vetoes and caps are unchanged. A placed attempt's `carry.switched_from` names the previous
   attempt's (or the L1's) contract, short leg, qty and limit, plus a reason label (e.g. `tenor floor: 179d < 180d`,
-  `structure: vertical → naked`). A re-selection that ends in a veto is on file in that eval row's
-  `selection.carry_switch`. The execution ledger shows each attempt's legs. Record-keeping only, so it lands inside
-  the 12-07 → 12-18 stamp freeze.
+  `structure: vertical → naked`). Every eval row a switching attempt writes, placed or vetoed, carries
+  `selection.carry_switch`, so a re-selection that ends in a veto is on file too. The execution ledger shows each
+  attempt's legs. Record-keeping only, so it lands inside the 12-07 → 12-18 stamp freeze.
 - **PROD paper rehearsal DONE and PROD returned to INERT 2026-12-05 ~17:35 UTC** (`records/2026-12-05_prod_paper_rehearsal_result.md`):
   PROD reproduced DEV's deterministic pipeline on every day both ran, with 0 rate-limit lines and 0 failed units on
   PROD. The one divergence (AG on PROD vs UUUU on DEV) came from DEV's 11-30 Alpaca hang (#554). PROD is back to

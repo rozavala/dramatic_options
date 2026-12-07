@@ -508,3 +508,24 @@ def test_a_vetoed_step_logs_only_its_own_switch(caplog):
     assert _switch_lines(caplog) == []
     carry._log_vetoed_switch({"id": 14}, 0, row, "veto-sizing")
     assert _switch_lines(caplog) == ["carry switch #14 step 0: A 2x@3.95 → B (r) [vetoed: veto-sizing, from #14]"]
+
+
+def test_a_malformed_reasons_cell_never_keeps_a_vetoed_intent_alive(env, monkeypatch, caplog):
+    """The vetoed-switch line is read from the last eval row after the intent is dropped: an unreadable cell costs
+    the line (a WARNING), never the ``carry_veto`` end."""
+    import state
+    conn, venue, pages = env
+    caplog.set_level(logging.INFO)
+    l1 = _smci_carried(conn, venue)
+
+    def vetoes(**kw):
+        state.record_convexity_eval(conn, run_id=None, as_of="2026-11-23T15:00:05+00:00", theme="ai-servers",
+                                    symbol="SMCI", direction="bullish", decision="veto-sizing", reasons="{not json")
+        return paper_loop.CycleResult(evaluated=1, vetoed=1)
+    monkeypatch.setattr(paper_loop, "run_paper_cycle", vetoes)
+    assert _step(conn, venue, "2026-11-23T10:00:05-05:00", STEP0_WING) == 0
+    row = conn.execute("SELECT status, exit_reason FROM convexity_positions WHERE id=?", (l1["id"],)).fetchone()
+    assert (row["status"], row["exit_reason"]) == ("cancelled", "carry_veto:veto-sizing")
+    assert any(p[0] == "REAL-BOOK ORDER NOT FILLED" and "veto-sizing" in p[1] for p in pages)
+    assert _switch_lines(caplog) == []
+    assert any("vetoed-switch line failed" in r.getMessage() for r in caplog.records)

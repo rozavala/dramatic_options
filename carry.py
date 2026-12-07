@@ -15,9 +15,9 @@ went unfilled that way). With ``execution.carry_unfilled`` on:
    13:00. Each attempt is its own ``pending`` row; a higher step cancels the previous one first.
    Each step re-selects its contract on the fresh chain, so the contract may change between steps (#546, the
    operator's option A, 2026-12-07). A changed contract (or structure) is recorded as
-   ``rationale.carry.switched_from`` (the previous attempt's, or the L1's for the first) and, when the step ends
-   in a veto instead, in that eval row's ``selection.carry_switch``; either way it is logged once. The selection,
-   size, limit and veto are unchanged.
+   ``rationale.carry.switched_from`` on a placed attempt (the previous attempt's, or the L1's for the first) and
+   as ``selection.carry_switch`` on every eval row the attempt writes, placed or vetoed; either way it is logged
+   once. The selection, size, limit and veto are unchanged.
 3. **At the cancel time** a working attempt is cancelled and the intent ends ``carry_lapsed``. A veto ends it
    ``carry_veto:<decision>``; a fill ends it ``carry_filled``.
 
@@ -333,11 +333,11 @@ def work_carried(conn, *, config: dict, clock, provider, broker, run_id, chain_c
         row = conn.execute("SELECT decision, reasons FROM convexity_eval WHERE symbol = ? ORDER BY id DESC LIMIT 1",
                            (intent["symbol"],)).fetchone()
         why = ("halted" if res.halted else (row[0] if row else "vetoed"))
-        if row is not None and not res.halted:
-            _log_vetoed_switch(intent, k, row, why)
         state.drop_convexity_position(conn, int(intent["id"]), reason=f"carry_veto:{why}")
         _page("REAL-BOOK ORDER NOT FILLED",
               f"#{intent['id']} {intent['symbol']}: carry dropped at re-gate ({why}); nothing submitted.")
+        if row is not None and not res.halted:   # record-only, after the intent has ended: it can never keep it alive
+            _log_vetoed_switch(intent, k, row, why)
     return placed
 
 
