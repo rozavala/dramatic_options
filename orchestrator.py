@@ -637,6 +637,40 @@ def _page_exits_deferred(conn, run_id: int, read: MarketRead, mres, now: datetim
                 "will not fire.")
 
 
+KILL_RULE_PAGE = "Kill rule tripped — new entries halted"
+_KILL_NOTE = "kill_rule: TRIPPED"
+
+
+def _page_kill_rule_once(conn, run_id: int, config: dict, clock: Clock, *, dd_paged: bool) -> None:  # noqa: ANN001
+    """#561: page a tripped §6 kill rule where the L1 entry pass detects it, BEFORE the council and the post-council
+    market re-check, once per ET day. It used to be sent only after ``run_paper_cycle`` halted, inside the re-check's
+    open branch, so a closed or failed re-check skipped it; the dry leg (no drawdown latch, #370) could then be
+    learned one L1 late. Notification only: the halt itself is the council skip and ``run_paper_cycle``'s own check,
+    unchanged.
+
+    The debounce is the run note (as ``_page_read_failure_once``): ``kill_rule: TRIPPED (<reasons>); paged <ET date>``
+    once a page is delivered, ``page NOT delivered <ET date>`` otherwise (the next L1 that day re-sends). When the trip
+    is the drawdown leg alone and the drawdown latch (1d) paged this cycle, that page WAS this trip (#370): it is
+    noted as paged, not sent twice. Never raises: a failed state read is left to the halt path, which fails closed."""
+    from clock import et_date
+
+    try:
+        krs = kill_rule_status(conn, config, clock)
+        if not krs.tripped:
+            return
+        today = et_date(clock.now()).isoformat()
+        reasons = "; ".join(krs.reasons)
+        already, _ = _read_failure_status(conn, _KILL_NOTE, today)
+        by_latch = dd_paged and all(r.startswith("book drawdown") for r in krs.reasons)
+        delivered = already or by_latch or notify.send(KILL_RULE_PAGE, f"kill rule tripped: {reasons}", priority=1)
+        detail = reasons + ("; the drawdown latch paged it" if by_latch and not already else "")
+        tail = (f"paged {today} earlier" if already
+                else f"paged {today}" if delivered else f"{_UNDELIVERED} {today}")
+        append_run_note(conn, run_id, f"{_KILL_NOTE} ({detail}); {tail}")
+    except Exception as e:  # noqa: BLE001 — paging and the note never break the cycle
+        log.warning("kill-rule page/note failed (non-fatal): %s: %s", type(e).__name__, e)
+
+
 def _confirm_open_after_council(conn, run_id: int, clock: Clock, *, demo: bool,  # noqa: ANN001
                                 themes: list | None) -> bool:
     """The post-council re-check (PR2 R7): True only if the market reads OPEN right before the entries submit. demo
@@ -1308,6 +1342,9 @@ def run_once(cli_live: bool = False, demo: bool = False, monitor_only: bool = Fa
             if not allowed:
                 log.info("Entries skipped: %s", why)
             else:
+                # #561: a tripped kill rule is paged here, where it is detected, once per ET day: before the council
+                # and the post-council re-check, so a closed or failed re-check cannot skip it. Page only; never raises.
+                _page_kill_rule_once(conn, run_id, config, clock, dd_paged=dd_paged)
                 themes = None
                 # PREREG_DIRECTION_COHERENCE: ONE withheld set per cycle, computed against the council's
                 # union and removed from the shadow + 3A unions too (every contrast stays paired).
@@ -1493,13 +1530,13 @@ def run_once(cli_live: bool = False, demo: bool = False, monitor_only: bool = Fa
                             notify.send("Dual-read §5 executor DEGRADED",
                                         f"the runtime tripwire executor errored (entries already "
                                         f"ran; no revert/page evaluated this cycle): {e}", priority=1)
-                    trip_paged = dd_paged and any(n.startswith("kill rule tripped") for n in result.notes)
-                    if result.halted and not trip_paged:
-                        # Kill switch / kill rule halted NEW entries (exit 0) → page in-app (PR2 R-C); repeats each
-                        # L1 while halted. Skipped only when the halt IS the kill rule and 1d paged this cycle: the
-                        # marks haven't moved since, so that page was this trip. Any other halt reason still pages.
+                    kill_rule_halt = any(n.startswith("kill rule tripped") for n in result.notes)
+                    if result.halted and not kill_rule_halt:
+                        # Any other halt of NEW entries (exit 0: the KILL switch engaged mid-cycle, an unset
+                        # account_equity) → page in-app (PR2 R-C); repeats each L1 while halted. A kill-RULE halt is
+                        # paged before the council (_page_kill_rule_once, #561), on the same state: not again here.
                         notify.send(
-                            "Kill rule tripped — new entries halted",
+                            KILL_RULE_PAGE,
                             "; ".join(result.notes) or "halted", priority=1,
                         )
                     _print_survivorship(conn, run_id)

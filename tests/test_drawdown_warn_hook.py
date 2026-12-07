@@ -123,12 +123,14 @@ def test_an_l2_tick_that_finds_the_book_tripped_pages_the_kill_rule_once(convexi
     assert len(sent) == 1
 
 
-def test_the_l1_halt_page_is_skipped_only_for_the_kill_rule_halt_1d_paged():
+def test_the_l1_kill_rule_page_is_skipped_only_when_1d_paged_this_trip():
+    """#561 moved the L1 kill-rule page before the council (``_page_kill_rule_once``); 1d's result still reaches it, so
+    a drawdown-only trip the latch just paged is not paged twice (tests/test_kill_rule_page.py covers the rule)."""
     src = inspect.getsource(orchestrator.run_once)
-    dedup = 'trip_paged = dd_paged and any(n.startswith("kill rule tripped") for n in result.notes)'
+    call = "_page_kill_rule_once(conn, run_id, config, clock, dd_paged=dd_paged)"
     assert "dd_paged = _page_drawdown_warn(conn, config, demo=demo)" in src
-    assert dedup in src and "if result.halted and not trip_paged:" in src
-    assert src.index("dd_paged = _page_drawdown_warn(") < src.index(dedup) < src.index("if result.halted and not trip_paged:")
+    assert src.index("dd_paged = _page_drawdown_warn(") < src.index(call)
+    assert "if result.halted and not kill_rule_halt:" in src
 
 
 def test_the_dedup_matches_the_note_the_kill_rule_halt_writes(convexity_db):
