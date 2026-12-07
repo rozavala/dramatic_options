@@ -30,6 +30,7 @@ class _Raising(_Bids):
         super().__init__(mids, bids)
         self._bid_raises, self._mid_raises, self._skip = set(bid_raises), set(mid_raises), skip
         self.bid_reads: list[str] = []
+        self.mid_reads: list[str] = []
 
     def option_bid(self, contract_symbol):
         self.bid_reads.append(contract_symbol)
@@ -39,7 +40,8 @@ class _Raising(_Bids):
         return super().option_bid(contract_symbol)
 
     def option_mid(self, contract_symbol):
-        if contract_symbol in self._mid_raises:
+        self.mid_reads.append(contract_symbol)
+        if contract_symbol in self._mid_raises and self.mid_reads.count(contract_symbol) > self._skip:
             raise RuntimeError(f"mid feed down for {contract_symbol}")
         return super().option_mid(contract_symbol)
 
@@ -97,14 +99,16 @@ def test_a_non_numeric_time_stop_bid_leaves_that_row_open_and_the_pass_goes_on(c
     _assert_rest_ran(convexity_db, res, broker, p1, p2, p3, caplog)
 
 
-@pytest.mark.parametrize("leg", ["long_bid", "long_bid_junk", "short_bid", "short_bid_junk"])
+@pytest.mark.parametrize("leg", ["long_bid", "long_bid_junk", "short_mid", "short_bid", "short_bid_junk"])
 def test_a_failed_vertical_leg_read_leaves_that_spread_open_and_the_pass_goes_on(convexity_db, caplog, leg):
     p1, p2, p3 = _three(convexity_db, first_short=NEAR_SHORT)
     mids = {NEAR_LONG: 0.15, NEAR_SHORT: 0.05, SECOND: 0.15, EXPIRING: 0.15}
     bids = {NEAR_LONG: ("n/a" if leg == "long_bid_junk" else 0.10),
             NEAR_SHORT: ("n/a" if leg == "short_bid_junk" else 0.0), SECOND: 0.10}
     raises = {"long_bid": {NEAR_LONG}, "short_bid": {NEAR_SHORT}}.get(leg, set())
-    qp = _Raising(mids, bids, bid_raises=raises)
+    # the short leg's mid is read once by the mark (which must succeed to reach the exit), then again by the exit
+    qp = _Raising(mids, bids, bid_raises=raises, mid_raises={NEAR_SHORT} if leg == "short_mid" else (),
+                  skip=1 if leg == "short_mid" else 0)
     broker = _SpreadBroker()
     with caplog.at_level(logging.WARNING, logger="monitor"):
         res = _real_tick(convexity_db, qp, broker=broker)
