@@ -1,6 +1,6 @@
 # STANDING STATE — the relay sync header
 
-**as_of: 2026-12-06T15:30Z · supersedes: 2026-11-29T15:30Z · **Sunday W49** (`records/2026-12-06_sunday_w49.md`): **boundary B is merged and deployed (#510/#519/#525/#526 + #557/#560/#564; DEV `fc81fff` = main); the frame move `frame-880e893e1660` → `frame-a4f963302d10` is first stamped at L0 #2314 (12-06), registered; its first council L1 is Mon 12-07; the model refresh did not ride (after 12-18)** · the PROD rehearsal ended 12-05 and PROD is inert (0 timers) · new real-book backfill UUUU #20 (filled 12-02 via carry, 10× `UUUU270716P00005000` @0.94, $940; include=F read) · the 11-30 L1 failed closed on #554 (fixed by #557) · L0 #2314 scanned 49, surfaced 3 bulls (NTSK/PWR/RTX, all re-surfaced), 8 bears dormant as forecast; active 36 · expressible **25 of 49** on the Sunday probe (17 under the cap); TITN gained Aug-27 (its 12-19 cliff is gone) · miss sweep #12 (the first under the 40% ceiling) universe 22/22, market 25/22 · no pin expired · bench 0 of 12 · DEV rebooted 12-03 (operator) and **12-04 00:04:53 with no shutdown sequence** · PROD `ab6d309`, 14 PRs behind, inert. **#546 standing rule due 12-07.** On top of the 11-12 → 12-05 rulings (kill rule, boundary B, #456 Arm A, look A, #464 B, #444 off-cycle, #546 carry, the rehearsal and its result).**
+**as_of: 2026-12-06T15:30Z · supersedes: 2026-11-29T15:30Z · **Sunday W49** (`records/2026-12-06_sunday_w49.md`): **boundary B is merged and deployed (#510/#519/#525/#526 + #557/#560/#564; DEV `fc81fff` = main); the frame move `frame-880e893e1660` → `frame-a4f963302d10` is first stamped at L0 #2314 (12-06), registered; its first council L1 is Mon 12-07; the model refresh did not ride (after 12-18)** · the PROD rehearsal ended 12-05 and PROD is inert (0 timers) · new real-book backfill UUUU #20 (filled 12-02 via carry, 10× `UUUU270716P00005000` @0.94, $940; include=F read) · the 11-30 L1 failed closed on #554 (fixed by #557) · L0 #2314 scanned 49, surfaced 3 bulls (NTSK/PWR/RTX, all re-surfaced), 8 bears dormant as forecast; active 36 · expressible **25 of 49** on the Sunday probe (17 under the cap); TITN gained Aug-27 (its 12-19 cliff is gone) · miss sweep #12 (the first under the 40% ceiling) universe 22/22, market 25/22 · no pin expired · bench 0 of 12 · DEV rebooted 12-03 (operator) and **12-04 00:04:53 with no shutdown sequence** · PROD `ab6d309`, 14 PRs behind, inert. **#546 standing rule given 12-07: option A (record + log each switch).** On top of the 11-12 → 12-05 rulings (kill rule, boundary B, #456 Arm A, look A, #464 B, #444 off-cycle, #546 carry, the rehearsal and its result).**
 
 Maintained by CC; updated on every ruling, clock change, staged-PR change, or pending-act change.
 **Relay rule (both directions): a strategy question or advice arriving WITHOUT this header, or carrying an
@@ -8,6 +8,11 @@ Maintained by CC; updated on every ruling, clock change, staged-PR change, or pe
 The header's absence is itself a signal.
 
 ## Rulings in force
+- **Operator word 2026-12-07 (#546): option A — a carry may re-select its contract at any step; each switch is
+  recorded (`carry.switched_from`) and logged. No stamp.** Selection, sizing, limits, gating and caps are unchanged;
+  `switched_from` names the previous attempt's (or the L1's) contract, qty and limit, plus a reason label (e.g.
+  `tenor floor: 179d < 180d`), and the execution ledger shows each attempt's contract. Record-keeping only, so it
+  lands inside the 12-07 → 12-18 stamp freeze.
 - **PROD paper rehearsal DONE and PROD returned to INERT 2026-12-05 ~17:35 UTC** (`records/2026-12-05_prod_paper_rehearsal_result.md`):
   PROD reproduced DEV's deterministic pipeline on every day both ran, with 0 rate-limit lines and 0 failed units on
   PROD. The one divergence (AG on PROD vs UUUU on DEV) came from DEV's 11-30 Alpaca hang (#554). PROD is back to
@@ -31,8 +36,8 @@ The header's absence is itself a signal.
 - **Operator word 2026-11-22 ("Sure", on /triage; #546): SMCI #14's carry runs as designed.** The backfill entry
   `SMCI270521C00027000` (L1 #2140, 11-20) carries into Mon 11-23, when that contract is 179 d, under
   `tenor_min_days` 180. The carry re-runs the full entry pipeline on the fresh chain, so it vetoes or buys an
-  in-window contract that passes every check a fresh entry passes. The standing rule (A, allow and record the switch;
-  or B, pin the L1's contract) is owed at boundary B or later; CC recommends A.
+  in-window contract that passes every check a fresh entry passes. The standing rule was given 2026-12-07: option A
+  (allow and record the switch; entry above).
 - **Operator decisions on the roadmap drafts (2026-11-12; `records/2026-11-12_operator_decisions_roadmap.md`):**
   - **Kill rule made operational** (#465, #472; PREREG_THEMATIC_CONVEXITY §6 conformance notes and §5 reading note):
     - **Dry leg:** runs from the first real fill (2026-07-01) and resets on a real close with `realized_pnl > 0`. It
@@ -381,8 +386,7 @@ The header's absence is itself a signal.
 - **Before T4 (operator):** #542, which replaces PROD's sudoers wildcard (`cp /tmp/* /etc/systemd/system/*`) with
   exact per-unit rules.
 - **Owed (operator):** the thesis-as-direction class (W45: MOS, KKR; W46: + the RDW adversary 11-09, the MOS and UEC
-  strategists 11-11/11-12); TITN's slate presence while held (W46 §0; #464); **the #546 standing rule for a carry that switches
-  contracts (A allow+record, B pin; by boundary B 12-07; CC recommends A; SMCI #14 → #16 switched strike and count 11-23)**;
+  strategists 11-11/11-12); TITN's slate presence while held (W46 §0; #464);
   the cause of DEV's unrecorded reboots (11-26, 11-29; W48 §9; and **12-04 00:04:53, no shutdown sequence**, W49 §9; information).
   The thesis-as-direction class stood at **30** candidates on 12-04 (+11 in W49, three of them strategist reads: MOS 12-01,
   NNE 12-02, HL 12-03). Closed on W48: the EPA pins (lapsed 11-23 by expiry),
@@ -467,7 +471,7 @@ The header's absence is itself a signal.
   RDW #13 journal repair) · #537 (a junk quote below the bound; operator decision).
   **Filed 2026-11-29 → 12-01:** #552 (closed by #553) · #554 (closed by #557, merged 12-05) · #555 (closed by #556) · #558 (closed by #560, merged 12-05) · #561 (the kill-rule page behind the post-council market check; follow-up).
   **Filed 2026-12-05:** #563 (closed by #564) · #565 (monitor: guard each exit-path bid read and require a finite real in `bid_clears_floor`; low severity, after the freeze).
-  **Filed 2026-11-22:** #546 (a carry re-selects its contract; SMCI #14 ruled 'let it run', standing rule owed).
+  **Filed 2026-11-22:** #546 (a carry re-selects its contract; SMCI #14 ruled 'let it run'; standing rule given 2026-12-07: A, each switch recorded and logged).
   **Closed 2026-11-29:** #462 (the regime series; completed as scoped: the frozen PREREG, the capture via #531, the series and §8 card via #539).
   **2026-11-20/21:** #529 and #532 closed by #539 (with #462's §8 regime card) · #464, #455 and #453 closed as
   shipped · #444 got Alpaca's expiry policy from its docs (auto-exercise at ≥ $0.01 ITM; a sell-out in the last hour

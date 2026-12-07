@@ -147,7 +147,10 @@ def run_paper_cycle(
     ``walk`` (#386, the carry-over): ``{symbol: {"intent_id", "step", "fraction"}}`` for a carried entry's
     next-session attempt. That theme goes through EVERY check below exactly as an L1 entry does; only the limit
     differs (``mid + fraction × (ask − mid)``, never above the ask), its order id gets a ``-c<step>`` suffix and
-    its rationale records the carry. ``None`` = the ordinary L1 path, unchanged.
+    its rationale records the carry. ``None`` = the ordinary L1 path, unchanged. An optional ``"prev"``
+    (``{"id", "contract", "short", "qty", "limit", "expiry"}``, #546) is the previous attempt's (or the L1's)
+    contract: when this attempt selects a different one, the rationale records ``carry.switched_from`` and one INFO
+    line is logged. It is read only after the order is placed; it never changes what is selected, sized or priced.
     """
     result = CycleResult()
     as_of_dt = clock.now()
@@ -331,6 +334,41 @@ def _quote(c) -> dict:
     mid = 0.5 * (bid + ask) if bid is not None and ask is not None and ask > 0 else None
     spr = round((ask - bid) / mid * 100.0, 1) if mid else None
     return {"bid": bid, "ask": ask, "mid": round(mid, 4) if mid else None, "spread_pct": spr}
+
+
+def _carry_switch(prev, contract: str, short: str | None, expiry, as_of, gate: dict) -> dict | None:
+    """#546 (operator's option A, 2026-12-07): a carry step may re-select its contract; when the contract (or a
+    vertical's short leg) differs from ``prev`` (the previous attempt's, or the L1's), return what it switched from
+    (``id``, ``contract``, ``qty``, ``limit``, the ``short`` leg when there was one) and a ``reason``; None when it
+    is the same, or ``prev`` is absent. Record-only: called after the order is placed, never raises."""
+    try:
+        if not prev or (prev.get("contract") == contract and (prev.get("short") or None) == (short or None)):
+            return None
+        out = {"id": prev.get("id"), "contract": prev.get("contract"), "qty": prev.get("qty"),
+               "limit": prev.get("limit")}
+        if prev.get("short"):
+            out["short"] = prev["short"]
+        reason = "re-selection"
+        if prev.get("contract") == contract:
+            reason = "re-selection (short leg)"
+        else:
+            try:   # the reason is a best-effort label; an unreadable expiry leaves the plain "re-selection"
+                old_exp = datetime.fromisoformat(str(prev.get("expiry"))[:10]).date()
+                dte, lo, hi = ((old_exp - as_of).days, int(gate.get("tenor_min_days", 180)),
+                               int(gate.get("tenor_max_days", 365)))
+                if dte < lo:
+                    reason = f"tenor floor: {dte}d < {lo}d"
+                elif dte > hi:
+                    reason = f"tenor ceiling: {dte}d > {hi}d"
+                else:
+                    reason = "re-selection (strike)" if old_exp == expiry else "re-selection (expiry)"
+            except (TypeError, ValueError):
+                pass
+        out["reason"] = reason
+        return out
+    except Exception as e:  # noqa: BLE001 — the switch record is forensic only; the order is already placed
+        log.warning("carry switch record failed (%s): %s", contract, e)
+        return None
 
 
 def _process_theme(
@@ -651,8 +689,13 @@ def _process_theme(
                                  "short_moneyness": round(vert.short_moneyness, 4), "width": vert.width,
                                  "naked_premium": round(structure.entry_premium, 4),
                                  "short_quote": _quote(vert.short)}
+    switch = None
     if walk is not None:
         rationale["carry"] = {"of": walk.get("intent_id"), "step": int(walk.get("step", 0)), "limit": entry_px}
+        switch = _carry_switch(walk.get("prev"), structure.contract.symbol,
+                               vert.short.symbol if vert is not None else None, structure.contract.expiry, as_of, gate)
+        if switch is not None:
+            rationale["carry"]["switched_from"] = switch
     pos_id = state.record_convexity_position(
         conn, run_id=run_id, opened_at=as_of_iso, theme=theme.name, symbol=theme.symbol,
         direction=theme.direction, structure_kind=structure.kind,
@@ -665,6 +708,10 @@ def _process_theme(
         short_contract_symbol=(vert.short.symbol if vert is not None else None),
         short_strike=(vert.short.strike if vert is not None else None),
     )
+    if switch is not None:
+        log.info("carry switch #%s step %s: %s %sx@%s → %s %sx@%.2f (%s) [attempt #%s, from #%s]",
+                 walk.get("intent_id"), walk.get("step"), switch["contract"], switch["qty"], switch["limit"],
+                 structure.contract.symbol, sizing.contracts, entry_px, switch["reason"], pos_id, switch["id"])
     if getattr(fill, "unknown", False):   # #554 review: journalled under its reference, dated at the send
         state.note_unknown_submit(conn, pos_id, ref=str(fill.order_id), at=sent_at)
         from clock import et_date

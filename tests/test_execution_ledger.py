@@ -78,3 +78,21 @@ def test_read_fires_after_five_decided(convexity_db):
     assert s["under_carry"]["decided"] == 5 and s["under_carry"]["filled"] == 3
     assert "consider submitting" in s["read"]
     assert panel(c)["rows"][0]["symbol"] == "A5"   # newest first
+
+
+def test_each_carry_attempt_names_its_contract_and_any_switch(convexity_db):
+    """#546: a carry may re-select its contract at any step; the ledger shows each attempt's contract and the
+    ``carry.switched_from`` record (read-only; absent ⇒ None)."""
+    c = convexity_db
+    p = _approval(c, "SMCI", "2026-11-20T20:45:00+00:00")
+    l1 = _order(c, p, "SMCI", "2026-11-20T20:45:00+00:00", status="pending", exit_reason="carry_filled")
+    sw = {"id": l1, "contract": "SMCI270617C00020000", "qty": 5, "limit": 1.50, "reason": "tenor floor: 179d < 180d"}
+    _order(c, p, "SMCI", "2026-11-23T15:00:00+00:00", status="pending", px=1.55, exit_reason="carry_step_1",
+           rationale={"carry": {"of": l1, "step": 0, "limit": 1.55, "switched_from": sw}},
+           decision="carry-submit-pending")
+    _order(c, p, "SMCI", "2026-11-23T16:30:00+00:00", status="open", px=1.58,
+           rationale={"carry": {"of": l1, "step": 1, "limit": 1.58}}, decision="carry-submit-pending")
+    (row,) = [r for r in build_ledger(c) if r["symbol"] == "SMCI"]
+    a0, a1 = row["attempts"]
+    assert a0["switched_from"] == sw and a1["switched_from"] is None
+    assert a0["contract"] == a1["contract"] == "SMCI270617C00020000" and a0["contracts"] == 5
