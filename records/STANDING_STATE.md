@@ -1,6 +1,6 @@
 # STANDING STATE — the relay sync header
 
-**as_of: 2026-11-29T15:30Z · supersedes: 2026-11-22T15:30Z · **Sunday W48** (`records/2026-11-29_sunday_w48.md`): **the PROD paper rehearsal (armed 11-26) has had no council session yet — 11-26 Thanksgiving and the 11-27 half-day skipped entries by design on both boxes; the first is Mon 11-30. DEV and PROD matched on everything both ran (today's L0, the 11-27 marks); 0 rate-limit lines on PROD** · SMCI #14's carry switched contract 11-23 (filled #16, 1× `SMCI270917C00030000` @6.50, $650; #546 standing rule owed by 12-07) · L0 #2229 scanned 49, surfaced 6 bears, all re-surfaced (CEG/GEV/LHX/UEC/UUUU/VRT), NTSK and PWR dormant; active 41 · Jul-2027 listed 11-24; expressible **28 of 49** on the Sunday probe (21 under the cap; none of the 6 re-surfaced is expressible under the cap) · miss sweep #11 universe 29/29, market 33/29 · no pin expired (all four lapsed); bench 0 of 11 (TEM now $1,182) · **DEV rebooted twice unrecorded (11-26 14:30:40, 11-29 04:21:51; ~13 s each, no tick lost); PROD rebooted 11-26 14:25:59 (libc6 cleared)**, `ab6d309`, 2 records/ops PRs behind. On top of the 11-12 → 11-26 rulings (kill rule, boundary B, #456 Arm A, look A, #464 B, #444 off-cycle, #546 carry, the rehearsal).**
+**as_of: 2026-12-06T15:30Z · supersedes: 2026-11-29T15:30Z · **Sunday W49** (`records/2026-12-06_sunday_w49.md`): **boundary B is merged and deployed (#510/#519/#525/#526 + #557/#560/#564; DEV `fc81fff` = main); the frame move `frame-880e893e1660` → `frame-a4f963302d10` is first stamped at L0 #2314 (12-06), registered; its first council L1 is Mon 12-07; the model refresh did not ride (after 12-18)** · the PROD rehearsal ended 12-05 and PROD is inert (0 timers) · new real-book backfill UUUU #20 (filled 12-02 via carry, 10× `UUUU270716P00005000` @0.94, $940; include=F read) · the 11-30 L1 failed closed on #554 (fixed by #557) · L0 #2314 scanned 49, surfaced 3 bulls (NTSK/PWR/RTX, all re-surfaced), 8 bears dormant as forecast; active 36 · expressible **25 of 49** on the Sunday probe (17 under the cap); TITN gained Aug-27 (its 12-19 cliff is gone) · miss sweep #12 (the first under the 40% ceiling) universe 22/22, market 25/22 · no pin expired · bench 0 of 12 · DEV rebooted 12-03 (operator) and **12-04 00:04:53 with no shutdown sequence** · PROD `ab6d309`, 14 PRs behind, inert. **#546 standing rule due 12-07.** On top of the 11-12 → 12-05 rulings (kill rule, boundary B, #456 Arm A, look A, #464 B, #444 off-cycle, #546 carry, the rehearsal and its result).**
 
 Maintained by CC; updated on every ruling, clock change, staged-PR change, or pending-act change.
 **Relay rule (both directions): a strategy question or advice arriving WITHOUT this header, or carrying an
@@ -368,6 +368,8 @@ The header's absence is itself a signal.
   (CC/NXE/MOS re-surfaced, FCX and MRK bearish new); active 37. SMCI #14 carried into the cliff (below).
 - **Sun 2026-11-29: DONE** (W48): NTSK and PWR bull went dormant as forecast; 6 bears re-surfaced (CEG/GEV/LHX/UEC/UUUU/VRT,
   all back after one scan away; 0 new); active 41. The PROD rehearsal's timers were armed, as this file records.
+- **Sun 2026-12-06: DONE** (W49): the eight 10-25 bears went dormant as forecast (BWXT/ETN/HBM/IRDM/KKR/LUNR/RKLB/SMR);
+  3 bulls re-surfaced (NTSK, PWR, RTX; 0 new); active 36. L0 #2314 carries the boundary-B frame. UUUU #20 entered 12-02.
 - **By Wed 2026-11-25 (operator): DONE** (the rehearsal was armed 11-26; ruling above). Was: the rehearsal window and the other #540 §14 answers; for W48, the second paper
   account and its Pushover app token. **If W48:** the seed copy on Fri 11-27 after the 16:30 ET tick needs no
   `pending`/`carried`/`closing` row (SMCI #14 was `carried` on 11-21), and **this file must record PROD's armed timers
@@ -381,19 +383,20 @@ The header's absence is itself a signal.
 - **Owed (operator):** the thesis-as-direction class (W45: MOS, KKR; W46: + the RDW adversary 11-09, the MOS and UEC
   strategists 11-11/11-12); TITN's slate presence while held (W46 §0; #464); **the #546 standing rule for a carry that switches
   contracts (A allow+record, B pin; by boundary B 12-07; CC recommends A; SMCI #14 → #16 switched strike and count 11-23)**;
-  the cause of DEV's two unrecorded reboots (11-26, 11-29; W48 §9; information). The thesis-as-direction class stood at
-  **19** candidates on 11-25 (all four W48 additions from adversaries). Closed on W48: the EPA pins (lapsed 11-23 by expiry),
+  the cause of DEV's unrecorded reboots (11-26, 11-29; W48 §9; and **12-04 00:04:53, no shutdown sequence**, W49 §9; information).
+  The thesis-as-direction class stood at **30** candidates on 12-04 (+11 in W49, three of them strategist reads: MOS 12-01,
+  NNE 12-02, HL 12-03). Closed on W48: the EPA pins (lapsed 11-23 by expiry),
   PROD's libc6 reboot (done 11-26), TEM on the bench (now $1,182, over the cap). ATKR's removal: **decided 2026-11-09** (`records/2026-11-09_atkr_removal.md`).
 - **Tue 2026-11-17: the §10.11 floor-drought look** — the clock was 8 of 10 at #2055 (11-13); if the 11-16 and 11-17
   L1s are 0 at the floor, the pinned operator look is owed ("the wording may be too tight; nothing reverts
   automatically").
 - **~2026-11-19/20:** the backfill's weekly quota frees (RDW #9 entered 11-12).
 - **2026-11-16:** the EPA rule's effective date (no stay reported; D.C. Circuit petitions pending).
-- **2026-11-29: DONE** — NTSK and PWR went dormant (W48). **12-06:** BWXT/ETN/HBM/IRDM/KKR/LUNR/RKLB/SMR
-  (bearish, last seen 10-25). **12-13:** CF/TGB/ERO bull and CCJ/FIG/NEE/NNE/**FLNC (held)** bear (last seen 11-01).
-  **12-20:** AG/AMSC/HL/KTOS/LMT/**RDW (held)**/UROY/VIAV bear (last seen 11-08).
-- **~Wed 2026-12-02:** the §5 dual-read structural wire (tripped 11-24, still tripped 11-25; feasibility page, no revert)
-  should clear when #2158 leaves the 5-session window, unless a new opra-only gap appears.
+- **2026-12-06: DONE** — the eight 10-25 bears went dormant (W49). **12-13:** CF/TGB/ERO bull and CCJ/FIG/NEE/NNE/**FLNC (held)**
+  bear (last seen 11-01; eight, not nine). **12-20:** AG/AMSC/HL/KTOS/LMT/**RDW (held)**/UROY/VIAV bear (last seen 11-08).
+  **12-27:** FRO bull and PAAS/CDE/FLY/KLAR/STUB bear (last seen 11-15).
+- **~Wed 2026-12-02: did not clear** — the §5 structural wire stayed tripped all of W49 on new opra-only gaps (CF/NXE 12-01,
+  NOC 12-03; one page each); no active episode on 12-04 (2/5 sessions). No revert; gate and record unaffected.
 - **Mon 2026-11-23: SMCI #14's carry (15:00 → 20:30 UTC).** Its approved contract `SMCI270521C00027000` is 179 d, under
   the floor. The carry re-runs the entry pipeline, which re-selects from the fresh chain (`paper_loop.py` select_structure):
   a `carry_veto:veto-eligibility`, or a fill on another contract (Jun-27 C25, 15.5% OTM, on the W47 Sunday quote). It would be
@@ -406,9 +409,11 @@ The header's absence is itself a signal.
   ~28**. LMT (Jun/Sep-27) and NXE (Aug-27) keep a later wing; LHX and TGB already lost structure. The three EPA pins
   expire the same day.
 - **2026-11-25:** the NRC DOE/DoW-design rule's effective date (reviewed, not pinned — 11-01 decision).
-- **~2026-12-19:** TITN's only in-window expiry (Jun-2027) drops under 180 days unless Sep-2027 lists (held #7 is
-  Jun-27; exits unaffected).
-- **~early December:** NTSK's falsifier read (10-Q for the quarter ending 2026-10-31; revenue growth < +20%).
+- **~2026-12-19: RESOLVED (W49)** — TITN gained an Aug-2027 line; the gate now selects `TITN270820C00030000` (31.6%). Held #7
+  is the Jun-27 C30; exits unaffected. **~12-17:** Dec-2027 (listed on 21 names, incl. KTOS) enters the 365-d window.
+- **~early December:** NTSK's falsifier read (10-Q for the quarter ending 2026-10-31; revenue growth < +20%). **Not in the ledger at W49** (0 new rows all week); the 12-03 shadow jump (+290%) looks like the report. NTSK re-surfaced 12-06.
+- **Fri 2026-12-25 / Mon 12-28:** real-book PL (Jan-27 C40) reaches 21 DTE; its mark (0.015) is under `min_close_bid`, so the
+  designed path is an orphaned tag (#444/#564), not a close.
 - **Before Sat 2026-12-05:** the #456 probe code merged default-off (§10.12), with the anthropic page at $20.
 - **Mon 2026-12-07:** boundary B; `council.repeat_probe` switched on with the first L1 (§10.12 segment, 10 sessions).
 - **Fri 2026-12-18:** the probe segment's 10th session → the §10.12 look (Read 1, Read 2, RDW `include=false`,
@@ -416,17 +421,16 @@ The header's absence is itself a signal.
 - **January 2027 (first L1):** `council.monthly_spend_page_usd.anthropic` back to $10 (dated edit, §10.12).
 
 ## Board & book
-- Box: DEV = main **`bbb0354` (#550; app started 2026-11-29 05:34 UTC)** = origin/main at W48; **rebooted twice in W48, both unrecorded
-  until W48 §9: Thu 11-26 (down 14:30:40 → up 14:30:53 UTC; the 14:30 L2 had finished at 14:30:19, the 15:00 tick ran) and Sun 11-29
-  (04:21:51 → 04:22:03 UTC; no run scheduled); clean systemd shutdowns, no initiator found in the journal; no tick lost**; before that
-  rebooted 2026-11-18 (down 16:04 → up 16:54 UTC; the 16:30 L2 tick did not run). No reboot-required flag at W48.
-  **PROD = `ab6d309` (#548, promoted 2026-11-24; the PAPER REHEARSAL is armed since 2026-11-26 ~15:00 UTC — ruling above),
-  verified read-only 2026-11-29 (W48, ssh with the week's go):** clean tree, **5 `dramatic-options-*` timers armed** (l0/l1/l2/
-  post-l1/reach; L0 and reach fired 11-29, L1/post-L1/L2 on 11-27), 0 failed units, units on `-u -m orchestrator` (no `--live`),
-  `trading-bot` active; **rebooted 2026-11-26 14:25:59 UTC — the libc6 reboot-required flag (since 11-13) is cleared**;
-  0 `status=9`/KILL, 0 rate-limit lines and 0 warnings in its journal since 11-26; the same L0 #2229 result and the same
-  11-27 21:30 marks as DEV. **2 PRs / 4 commits behind main at W48 (#549 records, #550 skills; neither on the trading path).**
-  Both healthy; Real Options `trading-bot` active on PROD. PROD's journal is readable by the review user from 2026-11-03 (`systemd-journal`). PROD's first #392 deploy failed at `git fetch` (a stale `origin/claude` tracking ref blocked `claude/*` branches); pruned with the operator's go, deploy re-run green.
+- Box: DEV = main **`fc81fff` (#564; app started 2026-12-06 02:22 UTC)** = origin/main at W49, running the boundary-B merge set.
+  **Rebooted in W49:** Thu 12-03 05:19:55 → 05:20:07 UTC (operator-initiated, `sudo systemctl reboot`, per the 12-03 grade) and
+  **Fri 12-04 00:04:53 → 00:05:25 UTC, with no shutdown sequence in the journal** (looks like a hard reset or power loss; no
+  initiator found; no tick lost). Earlier: 11-26 and 11-29 (clean; cause owed), 11-18. No reboot-required flag at W49; 0 failed
+  units; 0 `status=9`/KILL; one `status=1` (the 11-30 L1, #554).
+  **PROD = `ab6d309` (#548), INERT again since 2026-12-05 ~17:35 UTC** (ruling above), verified read-only 2026-12-06 (W49):
+  0 `dramatic-options-*` timers active (all five disabled; only `-web` enabled), units on `-u -m orchestrator` with no `--live`,
+  0 failed units, `trading-bot` active, up since 11-26 14:25:59, no reboot-required flag, 0 `status=9`/KILL and 0 rate-limit lines
+  since 11-29. **67 commits / 14 PRs behind main at W49**, including the trading-path #510/#525/#526/#557/#560/#564 (no effect while
+  inert; promotion before T4 is the operator's). PROD's journal is readable by the review user from 2026-11-03 (`systemd-journal`).
 - Apps:
   - DEV: `https://all-options-dev.tail57521e.ts.net:8602`
   - PROD: `https://all-options-prod.tail57521e.ts.net:8602`
@@ -435,19 +439,19 @@ The header's absence is itself a signal.
     cached read (verdict, heartbeats, KILL, drawdown vs halt, book, last council, T4 — under 5 KB, no positions).
 - Universe **49 names** from the first run after the 2026-11-09 removal (ATKR delisted 2026-10-19, Atkore taken
   private; `records/2026-11-09_atkr_removal.md`; it stays in the frozen `ai_capex_power` cluster for its open
-  null positions) · 16 clusters (book fills at most 5). Expressible **28 of 49** on the 11-29 Sunday probe (as of 11-30; 32 on #2192's opra
-  dual-read; sweep #11 29; the Jul-2027 series listed 11-24; no structure BWXT/FLNC/FLY/KTOS/RDW/SMR/TGB/UEC (no in-window
-  expiry), CC/HBM/IRDM/KLAR/NXE/STUB/UROY/UUUU (no OTM-eligible), CF/LHX/MOS/NEE/NOC (floor)). Active sentinel lineages 41 (11-29).
-- Book: real **5 open, $4,070** (marks at the 11-27 21:30 L2, the same on PROD; unrealized **−$382.00**, realized $0):
-  PL ($690; 0.035), FLNC #6 10× `FLNC270521P00005000` @ 1.00 ($1,000, filled 11-04 via carry from #1918; 1.37), TITN #7
-  3× `TITN270617C00030000` @ 2.60 ($780, backfill, filled 11-04 via carry; 1.855; **lineage dormant 11-15**), RDW #13
-  10× `RDW270521P00006000` @ 0.95 ($950, backfill, filled 11-13 18:00 UTC after the #8 carry veto and the #9 re-entry;
-  reopened 11-19 by #534 after the 11-18 phantom close; 1.225), **SMCI #16** 1× `SMCI270917C00030000` @ 6.50 ($650, the
-  11-23 carry of backfill #14 (L1 #2140, 2× `SMCI270521C00027000` @ 3.95, include=false read), which re-selected under the
-  180-day floor: #15 Sep-27 C33 cancelled at 15:00, #16 C30 filled 16:30 reconcile; **lineage dormant 11-22**; 5.33).
-  space_smallcap $1,640 of $2,000 (RDW bear + PL bull); SMCI unclustered. Null books accruing (shadow · 3A · 3B · shares; 3B booked
-  LMT 11-15); shadows at 11-27: NTSK +134% (lineage dormant 11-29), BWXT +34%, CF +11%, KKR −76%, FIG −81%. **Last above-floor conviction: run #1918, 2026-11-03 (FLNC MODERATE)**; before it #1867 (AG) and #1816
-  (HL), both cancelled unfilled.
+  null positions) · 16 clusters (book fills at most 5). Expressible **25 of 49** on the 12-06 Sunday probe (as of 12-07; under the
+  15% floor and the 40% ceiling; 17 under the cap; sweep #12 22; no structure BWXT/FLNC/FLY/KTOS/RDW/SMR/TGB/UEC/UROY (tenor),
+  AMSC/CC/FRO/HBM/HL/IRDM/KLAR/NNE/NXE/PL/STUB/VIAV (no OTM-eligible), ERO/LHX/MOS (floor); none on the ceiling). Active sentinel
+  lineages 36 (12-06).
+- Book: real **6 open, $5,010** (marks at the 12-04 21:30 L2; unrealized **−$616.50**, realized $0; drawdown leg ~6.2%):
+  PL 1× `PL270115C00040000` ($690; 0.015; 21 DTE on 12-25), FLNC #6 10× `FLNC270521P00005000` @ 1.00 ($1,000; 1.32), TITN #7
+  3× `TITN270617C00030000` @ 2.60 ($780, backfill; 1.83; lineage dormant 11-15), RDW #13 10× `RDW270521P00006000` @ 0.95 ($950,
+  backfill, reopened 11-19 by #534; 1.025), SMCI #16 1× `SMCI270917C00030000` @ 6.50 ($650, the 11-23 carry of backfill #14;
+  5.48; lineage dormant 11-22), **UUUU #20** 10× `UUUU270716P00005000` @ 0.94 ($940, backfill from L1 #2260 on a strategist LOW
+  include=F read; carry walk #17 → #18/#19 → #20 filled at the 12-02 18:00 L2; 0.95). space_smallcap $1,640 of $2,000 (RDW bear +
+  PL bull); ai_capex_power $1,000; nuclear_fuel $940; ag_cycle $780; SMCI unclustered. Null books accruing; shadows at 12-04: NTSK
+  +286% (lineage re-surfaced 12-06), CF +2%, BWXT −25% (lineage dormant 12-06), KKR −78%, FIG −83%. **Last above-floor conviction:
+  run #1918, 2026-11-03 (FLNC MODERATE)**; before it #1867 (AG) and #1816 (HL), both cancelled unfilled.
 - Open issues: as of 2026-11-12; no count kept (#446): `gh issue list` is the source. The parser reads only this
   bullet's continuation lines, so they carry no sub-bullets.
   **Roadmap tracker #452 and its children:** measurement #453–#456 (#454's audit shipped in #474, the issue left
@@ -461,7 +465,8 @@ The header's absence is itself a signal.
   **Filed 2026-11-18:** #529 (dashboard `market_context` relabel; #462 decision 7).
   **Filed 2026-11-18/19:** #532 (#455 re-print label, before 2027-01-17) · #533 (mark bound; fixed #535) · #534 (the
   RDW #13 journal repair) · #537 (a junk quote below the bound; operator decision).
-  **Filed 2026-11-29 → 12-01:** #552 (closed by #553) · #554 (Alpaca client timeout; draft #557) · #555 (closed by #556) · #558 (market-open read retry; draft #560, stacked on #557) · #561 (the kill-rule page behind the post-council market check; follow-up).
+  **Filed 2026-11-29 → 12-01:** #552 (closed by #553) · #554 (closed by #557, merged 12-05) · #555 (closed by #556) · #558 (closed by #560, merged 12-05) · #561 (the kill-rule page behind the post-council market check; follow-up).
+  **Filed 2026-12-05:** #563 (closed by #564) · #565 (monitor: guard each exit-path bid read and require a finite real in `bid_clears_floor`; low severity, after the freeze).
   **Filed 2026-11-22:** #546 (a carry re-selects its contract; SMCI #14 ruled 'let it run', standing rule owed).
   **Closed 2026-11-29:** #462 (the regime series; completed as scoped: the frozen PREREG, the capture via #531, the series and §8 card via #539).
   **2026-11-20/21:** #529 and #532 closed by #539 (with #462's §8 regime card) · #464, #455 and #453 closed as
@@ -474,6 +479,6 @@ The header's absence is itself a signal.
   **Closed 11-12 to 11-14:** #473 (11-12) · #492 by #495 · #494 by #496 · #479 by #498 · #480 by #497.
   **Closed 11-10 to 11-12:** #421 by #426 (restate_v1, 11-12) · #437 by #441 · #440 by #442 · #445 by #447 ·
   #446 by #448 · #449 by #450 · #451 by #478 · #458 by #475.
-- NVDA opra canary: **0.9639 on 11-23, the first print under 1.0** after 28 at or above it; then 1.0055 and 1.0254 (cheap on
-  both feeds all three nights). NVDA spot fell 23% in W47 (162.85 → 125.53) and is 150.49 on the 11-29 Sunday quote; the W48
-  digest carries "Jensen Huang reinstated as Nvidia CEO" (11-23) — cause unverified by CC.
+- NVDA opra canary: under 1.0 since 12-01 (**0.9072 · 0.9165 · 0.9296 · 0.9687**, drifting back up; cheap on both feeds every
+  night; wing C195 → C175). NVDA spot 138.81 on the 12-06 Sunday quote (150.49 on 11-29). The W49 digest carries "Nvidia delays
+  quarterly filing; identifies 'material weaknesses in internal control'" (12-04) — unverified by CC.
