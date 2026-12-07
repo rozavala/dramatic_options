@@ -13,6 +13,11 @@ went unfilled that way). With ``execution.carry_unfilled`` on:
    foreign-quantity check, the restricted list), with a walked limit: step ``k`` = hours since the start
    (capped at ``carry_walk_steps``, 3), limit = ``mid + k/3 × (ask − mid)``, so mid at 10:00 and the ask from
    13:00. Each attempt is its own ``pending`` row; a higher step cancels the previous one first.
+   Each step re-selects its contract on the fresh chain, so the contract may change between steps (#546, the
+   operator's option A, 2026-12-07). A changed contract (or structure) is recorded as
+   ``rationale.carry.switched_from`` on a placed attempt (the previous attempt's, or the L1's for the first) and
+   as ``selection.carry_switch`` on every eval row the attempt writes, placed or vetoed; either way it is logged
+   once. The selection, size, limit and veto are unchanged.
 3. **At the cancel time** a working attempt is cancelled and the intent ends ``carry_lapsed``. A veto ends it
    ``carry_veto:<decision>``; a fill ends it ``carry_filled``.
 
@@ -205,6 +210,39 @@ def _attempts(conn, intent) -> list:
     return [r for r in rows if attempt_of(r) == int(intent["id"])]
 
 
+def _prior(intent, attempts) -> dict | None:
+    """What the next attempt of ``intent`` would switch FROM (#546): the latest attempt's contract, qty and limit
+    (``rationale.carry.limit``), else the L1's (its submitted limit = ``entry_premium_per_contract`` / 100).
+    Record-only: never raises (None when the row can't be read), so it can never block or alter an attempt."""
+    try:
+        prev = attempts[-1] if attempts else intent
+        lim = (rationale(prev).get("carry") or {}).get("limit") if attempts else None
+        if lim is None:
+            lim = round(float(prev["entry_premium_per_contract"]) / CONTRACT_MULTIPLIER, 4)
+        return {"id": int(prev["id"]), "contract": prev["contract_symbol"],
+                "short": prev["short_contract_symbol"] if "short_contract_symbol" in prev.keys() else None,
+                "qty": int(prev["contracts"]), "limit": float(lim), "expiry": prev["expiry"]}
+    except Exception as e:  # noqa: BLE001 — the switch record is forensic only, never part of the trade path
+        log.warning("carry #%s: previous contract unreadable (%s); a switch at this step goes unrecorded",
+                    intent["id"], e)
+        return None
+
+
+def _log_vetoed_switch(intent, step: int, row, why: str) -> None:
+    """#546 review F1: a step that re-selected and then vetoed logs its one switch line here (its eval row holds
+    ``selection.carry_switch``). Record-only: never raises."""
+    try:
+        from paper_loop import switch_line
+
+        sel = ((json.loads(row[1]) if isinstance(row[1], str) else None) or {})
+        sw = (sel.get("selection") or {}).get("carry_switch") if isinstance(sel, dict) else None
+        if isinstance(sw, dict) and sw.get("of") == int(intent["id"]) and sw.get("step") == step:
+            log.info("%s", switch_line(intent["id"], step, sw.get("switched_from") or {}, sw.get("contract"),
+                                       sw.get("short"), None, None, f"vetoed: {why}"))
+    except Exception as e:  # noqa: BLE001 — forensic only
+        log.warning("carry #%s: vetoed-switch line failed: %s", intent["id"], e)
+
+
 def work_carried(conn, *, config: dict, clock, provider, broker, run_id, chain_cache=None, shadow_provider=None,
                  market_open: bool, entries_ok: bool) -> int:
     """One pass over the carry intents (call after ``reconcile_pending``). Returns the number of attempts placed.
@@ -285,18 +323,21 @@ def work_carried(conn, *, config: dict, clock, provider, broker, run_id, chain_c
         res = run_paper_cycle(config=config, conn=conn, clock=clock, provider=provider, broker=broker,
                               themes=[theme], run_id=run_id, chain_cache=chain_cache, shadow_provider=shadow_provider,
                               walk={theme.symbol: {"intent_id": int(intent["id"]), "step": k,
-                                                   "fraction": k / cfg["steps"]}})
+                                                   "fraction": k / cfg["steps"],
+                                                   "prev": _prior(intent, attempts)}})   # #546: record-only
         if res.opened:
             placed += 1
             continue
         if res.errors:
             continue                                        # transient (feed, network): retry on the next tick
-        row = conn.execute("SELECT decision FROM convexity_eval WHERE symbol = ? ORDER BY id DESC LIMIT 1",
+        row = conn.execute("SELECT decision, reasons FROM convexity_eval WHERE symbol = ? ORDER BY id DESC LIMIT 1",
                            (intent["symbol"],)).fetchone()
         why = ("halted" if res.halted else (row[0] if row else "vetoed"))
         state.drop_convexity_position(conn, int(intent["id"]), reason=f"carry_veto:{why}")
         _page("REAL-BOOK ORDER NOT FILLED",
               f"#{intent['id']} {intent['symbol']}: carry dropped at re-gate ({why}); nothing submitted.")
+        if row is not None and not res.halted:   # record-only, after the intent has ended: it can never keep it alive
+            _log_vetoed_switch(intent, k, row, why)
     return placed
 
 

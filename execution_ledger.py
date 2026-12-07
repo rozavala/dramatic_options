@@ -78,6 +78,18 @@ def _outcome(orig, attempts: list) -> str:
     return st
 
 
+def _legs(contract, short=None) -> str:
+    return f"+{contract}/-{short}" if short else str(contract)
+
+
+def _switch_marker(a: dict) -> str:
+    """``[old→new]`` for a carry attempt that switched contract or structure (#546), else ''."""
+    sw = a.get("switched_from")
+    if not isinstance(sw, dict):
+        return ""
+    return f"[{_legs(sw.get('contract'), sw.get('short'))}→{_legs(a.get('contract'), a.get('short_contract'))}]"
+
+
 def build_ledger(conn: sqlite3.Connection) -> list[dict]:
     """Every approval, oldest first, with its execution chain."""
     conn.row_factory = sqlite3.Row
@@ -118,8 +130,13 @@ def build_ledger(conn: sqlite3.Connection) -> list[dict]:
         row.update({
             "position_id": orig["id"], "contract": orig["contract_symbol"], "contracts": orig["contracts"],
             "limit": _px(orig), "mid": q.get("mid"), "ask": q.get("ask"), "spread_pct": q.get("spread_pct"),
+            # #546: each attempt names its own contract; ``switched_from`` is set when it differs from the one before
             "attempts": [{"id": a["id"], "step": (_json(a["rationale"]).get("carry") or {}).get("step"),
-                          "limit": _px(a), "status": a["status"], "exit_reason": a["exit_reason"]} for a in atts],
+                          "limit": _px(a), "status": a["status"], "exit_reason": a["exit_reason"],
+                          "contract": a["contract_symbol"], "contracts": a["contracts"],
+                          "short_contract": (a["short_contract_symbol"] if "short_contract_symbol" in a.keys() else None),
+                          "switched_from": (_json(a["rationale"]).get("carry") or {}).get("switched_from")}
+                         for a in atts],
             "outcome": _outcome(orig, atts),
             # a vertical's limit/fill are NET debits; mid/ask above are the LONG leg's quote
             "short_contract": (orig["short_contract_symbol"] if "short_contract_symbol" in orig.keys() else None),
@@ -296,7 +313,7 @@ def main(argv: list[str] | None = None) -> int:
     print(f"{'date':10} {'prop':>5} {'sym':6} {'conv':9} {'outcome':20} {'limit':>7} {'mid':>7} {'ask':>7} "
           f"{'fill':>7}  attempts")
     for r in led:
-        atts = " ".join(f"{a['step']}@{a['limit']}:{a['status']}" for a in r["attempts"]) or "-"
+        atts = " ".join(f"{a['step']}@{a['limit']}:{a['status']}" + _switch_marker(a) for a in r["attempts"]) or "-"
         f = lambda v: "-" if v is None else f"{v:.2f}"  # noqa: E731
         print(f"{r['date'] or '-':10} {r['proposal_id']:>5} {r['symbol']:6} {str(r['conviction']):9} "
               f"{r['outcome']:20} {f(r['limit']):>7} {f(r['mid']):>7} {f(r['ask']):>7} {f(r['fill_px']):>7}  {atts}")
