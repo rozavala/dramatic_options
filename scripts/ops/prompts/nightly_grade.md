@@ -14,8 +14,19 @@ venv/bin/python`), live checkout /home/rozavala/dramatic_options, live DB
 the shadow marks) are whatever the NEWEST memory banner and `records/STANDING_STATE.md` (on origin/main) say. A stamp
 that differs from the newest banner is a FINDING unless STANDING_STATE records a dated change that explains it.
 
-0. If today is not a US market day, report that and stop. If `MAX(run_id) FROM council_proposals` is the run the newest
-   banner already graded, report "already graded" and stop.
+0. If today is not a US market day, report that and stop. Otherwise, on EVERY market day and before anything else,
+   read the record of today's pages: (a) the notes of today's `runs` rows (the L1 and the L2 `--monitor` ticks): each
+   `market_read: FAILED …`, `entries DROPPED: …` or `exits DEFERRED: …` segment (the ENTRIES SKIPPED / ENTRIES DROPPED
+   / EXIT DEFERRED pages, #558) is a FINDING; quote it with its tail if any (`paged <date>`, `paged <date> earlier`,
+   `(re-sent run #N's page); paged <date>`, `page NOT delivered <date>`; a `market_read: FAILED after the council …`
+   that dropped nothing has none); (b) any `convexity_positions` row, whatever its status (pending entries and carry
+   intent rows included), whose rationale `paged` map holds today's date for "ORDER OUTCOME UNKNOWN" or "CLOSE ENDED
+   BY VENUE — retrying" (#554) is a FINDING. Say for each whether the page was delivered: the `paged` stamp is written
+   only on delivery, and `journalctl -u dramatic-options-l1` / `-u dramatic-options-l2` log "page … not delivered —
+   retried next tick" (a re-sent run-note page: "… not delivered — retried next run") for one that was not. Then, if
+   `MAX(run_id) FROM council_proposals` is the run the newest banner already graded (an L1 whose market read failed at
+   cycle start holds no council, so it lands here), report "already graded" with those findings and stop; the report
+   still ends with the HEADLINE line (step 5), counting them in FINDINGS.
 1. `journalctl -u dramatic-options-l1 --since "$(date -u +%F) 19:40" --no-pager -q` (explicit date): count
    "call failed (attempt" lines; read the Marker refresh, Expressible-first, Cheap-reserve, Coverage meter, Council,
    cost-ledger, parse-health, Corpus refetch, fundamentals-staleness, Quote (spreads), Cycle, dual-read, null-book
@@ -57,7 +68,9 @@ that differs from the newest banner is a FINDING unless STANDING_STATE records a
    Direction coherence: `direction_coherence.parse_summary`; `dashboard_data.direction_coherence_panel(conn)`
    reached_despite_withheld must be empty. Stale fundamentals: only names already known in the banner are expected.
    Foreign-quantity vetoes: any is a finding. Null books: any booking. Dual-read: record_ok, wing_mismatch, flips,
-   pages; names that gain or lose structure vs the previous run. NVDA opra canary vs 1.0; the watched shadow marks;
+   pages; names that gain or lose structure vs the previous run. NVDA opra canary vs 1.0 (compare canary prints only
+   within a same-side series, call-side vs put-side: a side flip starts a new series; the flips are dated in
+   STANDING_STATE); the watched shadow marks;
    `dashboard_data.book_pnl(conn)`; `dashboard_data.spend_panel(conn, config)`.
 3. Box: live checkout HEAD = origin/main; no failed units; the app answers 200 at
    https://all-options-dev.tail57521e.ts.net:8602/; installed `/etc/systemd/system/dramatic-options-{l0,l1,l2,post-l1}.service`
