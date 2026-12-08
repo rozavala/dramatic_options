@@ -1281,9 +1281,9 @@ def run_once(cli_live: bool = False, demo: bool = False, monitor_only: bool = Fa
         )
         log.info(
             "Monitor: marked=%d closed=%d (expiry=%d profit=%d time=%d) deferred=%d orphaned=%d pt_unsellable_bid=%d "
-            "unmarked=%d realized=$%.0f",
+            "read_errors=%d unmarked=%d realized=$%.0f",
             mres.marked, mres.closed, mres.expired, mres.profit_taken, mres.time_stopped,
-            mres.deferred, mres.orphaned, mres.pt_unsellable_bid, mres.unmarked, mres.realized_pnl,
+            mres.deferred, mres.orphaned, mres.pt_unsellable_bid, mres.read_errors, mres.unmarked, mres.realized_pnl,
         )
         if not demo:
             # #558 F1/N2: sellable exits held by a FAILED read (not a close) page once per ET day. (The F2/N3 re-send
