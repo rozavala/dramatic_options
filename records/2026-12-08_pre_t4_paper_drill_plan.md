@@ -3,6 +3,12 @@
 **Status: PLAN ONLY. It places nothing.** Every `--send` step below runs only after the operator's go for that
 session. Written 2026-12-08 from `main` at `30c6775`. DEV's checkout is also at `30c6775`.
 
+**Approved and re-dated (2026-12-08, operator via the team lead):** the drills start **Mon 2026-12-14**. S1 is Mon
+12-14, S2 Tue 12-15, and S3 Wed 12-16 as needed. The held short-dated contracts expire **Fri 12-18**. D7's
+exercised shares are flattened **Mon 12-21**. D10 (the venue probe, built as a separate PR) runs on S2 or later,
+once merged. `nyse_calendar.py` checked: 12-14 → 12-18 and 12-21 → 12-22 are all full trading days (no holiday, no
+early close).
+
 **Operator decision (2026-12-08):** there is no second paper account. The drills run on **DEV's existing paper
 account**, during market hours, with the operator's go for each session. The *live* account is shared with
 alpha_options and Finance, not with Real Options. Nothing here touches the live account.
@@ -127,7 +133,9 @@ step.
   `PYTHONDONTWRITEBYTECODE=1`.
 - They write only to `--db` and `--out` under `~/drill-2026-12/`, and the smoke's output goes there by `tee`. They
   write nothing to DEV's DB, config or `.env`.
-- So the stamp freeze and the 12-18 §10.12 look are untouched.
+- So the drills run **inside the 12-07 → 12-18 stamp freeze harmlessly**: they write only scratch DBs and the
+  record file, never DEV's journal, `runs`, `model_mix`, config or `frame_version`. The 12-18 §10.12 look reads
+  DEV's record, which holds no drill row. The 12-18 expiry and the look share a day, and neither touches the other.
 - Preflight check: `git -C ~/dramatic_options rev-parse --short HEAD` must be `30c6775` or a later `main`. If DEV has
   moved, re-read the scripts' `--help` before the session.
 
@@ -135,7 +143,7 @@ step.
 
 ## 3. Commands, in order
 
-### 3.1 Setup (operator, once, before Day 1; nothing is sent)
+### 3.1 Setup (operator, once, before S1; nothing is sent)
 **UNVERIFIED:** whether DEV's `.env` carries an `ALPACA_LIVE_*` name. This plan could not check it, because reading
 `.env` was not permitted. The drill refuses if it does. The scrubbed env below works either way, so use it for every
 script.
@@ -171,9 +179,12 @@ drill --path profit-take --step open --pick --symbol SOFI $R     # PLAN: a pick,
 ```
 **Go/no-go:** any surprise in the preflight means no session.
 
-### 3.3 Day 1 (target **Wed 2026-12-09**, or the first session after the go). Short-dated expiry: **Fri 12-11**.
-The two-day paths (D4, D5) need an expiry after the next session (Thu 12-10), so Fri 12-11 qualifies (the drill
-computes this itself).
+### 3.3 S1: **Mon 2026-12-14**. Held contracts expire **Fri 12-18** (4 DTE at the open).
+The two-day paths (D4, D5) need an expiry after the next session (Tue 12-15); the drill computes this itself.
+For D4–D7 pass `--max-dte 4`, so that nothing later than Fri 12-18 qualifies. Check that the printed `picked …` line
+names `261218` for D6/D7. **UNVERIFIED:** whether these names list a nearer weekly (for example Wed 12-16), which
+the pick would prefer. If one does, pass `--contract` with the 12-18 expiry and `--limit` at its ask instead of
+`--pick`. D1–D3 close the same day, so any expiry the drill accepts is fine for them.
 
 | ET | Step | Command | Expected |
 |---|---|---|---|
@@ -190,14 +201,14 @@ computes this itself).
 | 13:05 | D9 chain read (read only) | the QQQ snippet in §3.6 | the leg pair and the natural debit and credit |
 | | D9 plan | `smoke --endpoint paper --contract <L> --limit <debit> --vertical-short <S> --sell-limit <credit> --budget 150` | "endpoint=paper dry_run=True"; "DRY_RUN (not sent): open_vertical …"; exit 0 |
 | | **D9 (GO)** | same `--send` | see §3.6 |
-| 14:05 | **D4 open (GO)** | `drill --path pre-market --db $D/pre-market.db --step open --pick --symbol RIVN --budget 150 --send $R` | open (expiry 12-11) |
-| | **D5 open (GO)**, **tick (GO)** | `drill --path resting-close --db $D/resting.db --step open --pick --symbol MARA --budget 150 --send $R`; then `--step tick --send $R` | the tick's sell limit is the ask × 2; status `closing`; `CHECK ok: the close is resting` |
-| 14:35 | **D6 open (GO)** | `drill --path expiry-otm --db $D/expiry-otm.db --step open --pick --symbol HOOD --budget 100 --send $R` | open (expiry 12-11) |
-| | **D7 open (GO)** | `drill --path expiry-itm --db $D/expiry-itm.db --step open --pick --symbol SOFI --moneyness itm --budget 300 --send $R` | open, 5–15% ITM (expiry 12-11) |
+| 14:05 | **D4 open (GO)** | `drill --path pre-market --db $D/pre-market.db --step open --pick --symbol RIVN --budget 150 --max-dte 4 --send $R` | open (expiry ≤ 12-18) |
+| | **D5 open (GO)**, **tick (GO)** | `drill --path resting-close --db $D/resting.db --step open --pick --symbol MARA --budget 150 --max-dte 4 --send $R`; then `--step tick --send $R` | the tick's sell limit is the ask × 2; status `closing`; `CHECK ok: the close is resting` |
+| 14:35 | **D6 open (GO)** | `drill --path expiry-otm --db $D/expiry-otm.db --step open --pick --symbol HOOD --budget 100 --max-dte 4 --send $R` | open (expiry 12-18) |
+| | **D7 open (GO)** | `drill --path expiry-itm --db $D/expiry-itm.db --step open --pick --symbol SOFI --moneyness itm --budget 300 --max-dte 4 --send $R` | open, 5–15% ITM (expiry 12-18) |
 | 15:05 | D4–D7 observe | `--step observe` for each DB | D4 / D6 / D7: MATCH 1 = 1. D5: venue 1, journal `closing` (in flight) |
 | by 15:30 | stop | — | nothing more until tomorrow |
 
-### 3.4 Day 2 (**Thu 12-10**)
+### 3.4 S2: **Tue 12-15**. S3, **Wed 12-16**, as needed: any S1/S2 step that slipped, a path retried on a new contract, and D6/D7 ticks.
 | ET | Step | Command | Expected |
 |---|---|---|---|
 | 08:45–08:55 (market closed; DEV L2's first tick is 09:00) | **D4 closed tick (GO)** | `drill --path pre-market --db $D/pre-market.db --step tick --send $R` | `CONFIRMED closed`; monitor_mode (True, True); `deferred=1`; row open; nothing sent; exit 0 |
@@ -207,22 +218,22 @@ computes this itself).
 | | **D5 tick (GO)**, observe | `… --step tick --send $R`; `… --step observe $R` | reconcile → reopen → re-sell at the bid (a new `-a1` close id); MATCH 0 = 0 |
 | 10:05 | **D6 and D7 tick (GO)**, observe | `--step tick --send` and `--step observe` on both expiry DBs | held (status `open`), nothing sent; MATCH 1 = 1 |
 
-### 3.5 Day 3 and after: expiry (**Fri 12-11** → Tue 12-15). Section 5 explains why.
+### 3.5 Expiry: **Fri 12-18** → Tue 12-22. Section 5 explains why.
 | When (ET) | D6 and D7 | Expected / record |
 |---|---|---|
 | Fri 10:05 | **tick (GO)** + observe, both DBs | The first tick on expiry day books `expiry` at intrinsic. The verdict is "MISMATCH: venue 1 vs journal 0 (the journal booked the expiry …)". That is #444's shape and is expected. |
 | Fri 15:20 | observe | D7: still held? (Alpaca evaluates from 15:30.) Record the underlying vs the strike. |
 | Fri 16:10, 18:30 | observe | When the contract disappears (D6), and when it becomes shares (D7: "the venue holds +100 shares vs the baseline …"). |
-| Sat 12-12 10:00 | observe | Paper NTAs (non-trade activities, such as the expiry and exercise events) land "only the next day"; record the position API's view. |
-| Mon 12-14 09:20 | observe | The settled state before the open. |
-| Mon 12-14 09:40 | **flatten D7's shares by hand (GO)** | In the Alpaca **paper** dashboard: sell exactly the share delta the drill reported (expected 100 SOFI, a market or marketable limit order). Never sell more than the delta. |
-| Mon 12-14 10:05, Tue 12-15 10:05 | observe | D7's shares are back to the baseline; D6 and D7 both MATCH 0 = 0. |
+| Sat 12-19 10:00 | observe | Paper NTAs (non-trade activities, such as the expiry and exercise events) land "only the next day"; record the position API's view. |
+| Mon 12-21 09:20 | observe | The settled state before the open. |
+| Mon 12-21 09:40 | **flatten D7's shares by hand (GO)** | In the Alpaca **paper** dashboard: sell exactly the share delta the drill reported (expected 100 SOFI, a market or marketable limit order). Never sell more than the delta. |
+| Mon 12-21 10:05, Tue 12-22 10:05 | observe | D7's shares are back to the baseline; D6 and D7 both MATCH 0 = 0. |
 
 Do **not** run `--step flatten` on D6 or D7 before Fri 16:00. It would sell the contract and defeat the observation.
 `flatten` exists for an in-DB close that left a contract at the venue. After settlement there is nothing to flatten.
 
-### 3.6 D9: the #463 vertical (Day 1, 13:05)
-1. **Chain read (read only)** to choose the legs: a QQQ call debit vertical expiring **after** Day 1, 7–14 DTE. Both
+### 3.6 D9: the #463 vertical (S1, Mon 12-14, 13:05)
+1. **Chain read (read only)** to choose the legs: a QQQ call debit vertical expiring **after** S1, 6–14 DTE. Both
    legs bid ≥ 0.05, each leg's spread ≤ 10% of its mid, natural debit (long ask − short bid) ≤ 1.50.
    ```bash
    dox -c '
@@ -256,7 +267,7 @@ Do **not** run `--step flatten` on D6 or D7 before Fri 16:00. It would sell the 
    the approval level.
 
 ### 3.7 D10 (#557): after the probe script is built and merged (§4)
-Any ordinary session after the merge; about 20 minutes, 10:05–10:25 ET. Target **Tue 12-15 or Wed 12-16**.
+S2 (Tue 12-15) or any later ordinary session, once the probe's PR is merged; about 20 minutes, 10:05–10:25 ET.
 ```bash
 dox scripts/probe_venue_behaviours.py --contract <IWM OCC, bid ≥ 0.20> $R                  # step A (read only) + the plan
 dox scripts/probe_venue_behaviours.py --contract <IWM OCC> --vertical-long <L> --vertical-short <S> $R --send   # (GO)
@@ -351,17 +362,19 @@ venue = journal afterwards. **Only holding a contract through expiry observes ei
 
 **The plan for it:**
 - **Smallest:** 1 contract each, OTM (D6) and ITM (D7).
-- **Cheapest:** 2-DTE contracts, so there is little time value. D6 ≤ $100 (a far-OTM call is cheap). D7 ≤ $300: an
+- **Cheapest:** 4-DTE contracts (opened Mon for Fri), so there is little time value. D6 ≤ $100 (a far-OTM call is cheap). D7 ≤ $300: an
   ITM call costs about its intrinsic, and the drill's band is 5–15% ITM.
-- **A Friday:** Fri 2026-12-11, an ordinary full session. Avoid:
-  - Fri 12-18: the monthly expiry and the §10.12 look day;
+- **A Friday:** Fri 2026-12-18, a full session (the operator's date). It is also the monthly expiry and the §10.12
+  look day; that is harmless, since the drill writes nothing DEV's look reads (§2.5). Avoid for any repeat:
   - Thu 12-24: an early close (13:00) and the weekly expiry before Christmas;
   - every week after it, for holidays.
-- **Fallback:** if D7's contract finishes out of the money on 12-11 (the stock fell more than 5–15% in two days),
-  repeat D7 alone for **Fri 12-18**: open Mon 12-14, same commands, a fresh `$D/expiry-itm-2.db`.
-- **Exercise risk:** D7 should leave **+100 SOFI shares** on the paper account over the weekend of 12-12/13.
+- **Fallback:** if D7's contract finishes out of the money on 12-18 (the stock fell more than 5–15% in four days),
+  repeat D7 alone, on the operator's word, for the **Thu 12-31** expiry. Fri 1-1 is a holiday, and 12-31 is a full
+  session per `nyse_calendar.py`. Open it Mon 12-28 with `--max-dte 4`, the same commands and a fresh
+  `$D/expiry-itm-2.db`. Or skip it: D6 alone still covers the expiry mechanics; only the exercise observation is lost.
+- **Exercise risk:** D7 should leave **+100 SOFI shares** on the paper account over the weekend of 12-19/20.
   **UNVERIFIED** price: about 100 × spot, which is notional stock exposure on paper, not premium. DEV never reads SOFI
-  shares (§2.2). The operator flattens them on Mon 12-14 by hand (§3.5).
+  shares (§2.2). The operator flattens them on Mon 12-21 by hand (§3.5).
 - **Still not answered by this drill:** the do-not-exercise cutoff; liquidation for lack of buying power (paper
   equity $98.8k will exercise); a spread at expiry.
 
@@ -372,16 +385,17 @@ venue = journal afterwards. **Only holding a contract through expiry observes ei
 ### 6.1 Schedule (ET)
 | Session | Date (target) | Window | Length | Drills |
 |---|---|---|---|---|
-| S1 | **Wed 12-09** | 09:35–15:30 | about 2.5 h of commands in gaps | preflight; D1, D8, D2, D3; D9; open D4, D5, D6, D7 |
-| S2 | **Thu 12-10** | 08:45–08:55, then 09:35–10:30 | about 45 min | D4 closed and open ticks; D5 reconcile and re-sell; D6/D7 ticks |
-| S3 | **Fri 12-11** | 10:05; 15:20; 16:10; 18:30 | about 30 min in total | D6/D7: the expiry tick and observes |
-| S3b | Sat 12-12 10:00 | | 5 min | D6/D7 observe (read only; no go needed) |
-| S4 | **Mon 12-14** | 09:20–10:15 | about 30 min | D6/D7 observe; flatten D7's shares by hand; (fallback D7-2 open) |
-| S5 | Tue 12-15 | 10:05 | 10 min | the final observe; then D10 if the probe is merged (else the first session after its merge) |
+| S1 | **Mon 12-14** | 09:35–15:30 | about 2.5 h of commands in gaps | preflight; D1, D8, D2, D3; D9; open D4, D5, D6, D7 |
+| S2 | **Tue 12-15** | 08:45–08:55, then 09:35–10:30 | about 45 min | D4 closed and open ticks; D5 reconcile and re-sell; D6/D7 ticks; D10 if the probe is merged |
+| S3 | **Wed 12-16** (as needed) | 09:35–15:30 | up to 1 h | anything that slipped from S1/S2; D6/D7 tick + observe; D10 if merged by then |
+| — | Thu 12-17 10:05 | | 5 min | D6/D7 tick + observe (optional; held, nothing sent) |
+| S4 | **Fri 12-18** (expiry) | 10:05; 15:20; 16:10; 18:30 | about 30 min in total | D6/D7: the expiry tick and observes |
+| S4b | Sat 12-19 10:00 | | 5 min | D6/D7 observe (read only; no go needed) |
+| S5 | **Mon 12-21** | 09:20–10:15 | about 30 min | D6/D7 observe; flatten D7's shares by hand |
+| S6 | Tue 12-22 | 10:05 | 10 min | the final observe; D10 here at the latest, if merged |
 
-A slipped go moves the table as a block: Day 1 = any Mon–Wed, with the expiry on that week's Friday. A Thursday
-Day 1 needs a following-week expiry, because the two-day paths need an expiry after the next session. Do not start
-on or after Mon 12-21 (holiday weeks).
+If S1 slips, Wed 12-16 can serve as S1 with the same 12-18 expiry (2 DTE), and S2's steps then run Thu 12-17. Past
+Wed 12-16 the week is lost: do not start on or after Mon 12-21 (holiday weeks; see §5's fallback).
 
 ### 6.2 Abort criteria
 For a drill problem, abort means **stop issuing drill commands**. Do **not** `touch KILL` for a drill problem: it
@@ -418,7 +432,7 @@ would also halt DEV.
 5. Records (a draft PR, `lane:protocol`):
    - `records/2026-12-1x_exit_fire_drill.md` (#466: D1–D8, the venue view beside the journal's, every mismatch filed
      against #444 / #449 / #451 or as a new issue);
-   - `records/2026-12-09_vertical_roundtrip_paper.md` (#463 step 3);
+   - `records/2026-12-14_vertical_roundtrip_paper.md` (#463 step 3);
    - `records/2026-12-1x_venue_behaviours_557.md` (D10).
    - Then update the T4 checklist §3 rows (Exits; Foreign quantity, partial; Options approval level, paper only).
 
@@ -436,15 +450,15 @@ would also halt DEV.
 | D7 expiry ITM | $300 | to expiry | the time value paid (≈ a few $); intrinsic becomes shares |
 | D9 vertical | $150 (the net debit) | minutes | the two legs' spreads |
 | D10 probe | ≈ $0 | minutes | $0 expected; ≤ $1 per order if one fills at 0.01 (≤ $4) |
-| (D7 fallback, Fri 12-18) | $300 | to expiry | as D7 |
+| (D7 fallback, Thu 12-31) | $300 | to expiry | as D7 |
 
 - **Total premium ever placed: ≤ $1,304** (≤ $1,604 with the D7 fallback).
-- **Peak at once: ≤ $850.** That is D4 + D5 + D6 + D7 + D9 on Day 1's afternoon if D9 overlaps; ≤ $700 without D9.
+- **Peak at once: ≤ $850.** That is D4 + D5 + D6 + D7 + D9 on S1's afternoon if D9 overlaps; ≤ $700 without D9.
   The morning paths run one at a time (≤ $150).
 - Against $98,783 paper equity and the frame's $10,000 book, that is 1.3% of paper equity in total, and nothing
   counts against the real book: the drill is outside the frame and outside the journal.
 - **Separate from premium:** D7's exercised shares, about 100 × the SOFI spot (**UNVERIFIED**), are notional stock on
-  paper from Fri 18:00 to Mon 09:40.
+  paper from Fri 12-18 18:00 to Mon 12-21 09:40.
 
 ---
 
