@@ -486,5 +486,8 @@ The header's absence is itself a signal.
   **Closed 11-10 to 11-12:** #421 by #426 (restate_v1, 11-12) · #437 by #441 · #440 by #442 · #445 by #447 ·
   #446 by #448 · #449 by #450 · #451 by #478 · #458 by #475.
 - NVDA opra canary: under 1.0 since 12-01 (**0.9072 · 0.9165 · 0.9296 · 0.9687**, drifting back up; cheap on both feeds every
-  night; wing C195 → C175). NVDA spot 138.81 on the 12-06 Sunday quote (150.49 on 11-29). The W49 digest carries "Nvidia delays
-  quarterly filing; identifies 'material weaknesses in internal control'" (12-04) — unverified by CC.
+  night; wing C195 → C175). **2026-12-07: the wing flipped from a call to a put (NVDA C175 → P100) for NVDA, ETN, PL,
+  RKLB and VRT, when their 12-1 month momentum crossed zero (the 12-07 grade, L1 #2329: 1.0339); put-side prints are a
+  new series, not compared with the call-side ones above.** NVDA spot 138.81 on the 12-06 Sunday quote (150.49 on
+  11-29). The W49 digest carries "Nvidia delays quarterly filing; identifies 'material weaknesses in internal
+  control'" (12-04) — unverified by CC.
