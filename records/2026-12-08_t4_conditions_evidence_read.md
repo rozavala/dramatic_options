@@ -14,14 +14,14 @@ the §3 mechanics rows are adopted); the §3 rows as drafted in
 
 | # | Rule (short) | Today | Gap | Earliest plausible |
 |---|---|---|---|---|
-| 2 | ≥ 5 resolved **real** over ≥ 2 exit paths; ≥ 30 resolved in shadow and in 3A; p95 + bootstrap CI rendering for all three | real **0** resolved (6 open); shadow **0** (45 open); 3A **0** (45 open). No book has ever closed a position | real +5 and a 2nd exit path; shadow +30; 3A +30. Also: the dashboard suppresses the CI below n = 8, so at real n = 5 the real CI does **not** render (open question Q1) | shadow/3A ≥ 30: **~2027-02-26**. Real ≥ 5: **~late May to late June 2027** absent a 10× profit-take. If Q1 is read as "the real CI must show": **~Jul–Sep 2027** |
+| 2 | ≥ 5 resolved **real** over ≥ 2 exit paths; ≥ 30 resolved in shadow and in 3A; p95 + bootstrap CI rendering for all three | real **0** resolved (6 open); shadow **0** (45 open); 3A **0** (45 open). No book has ever closed a position | real +5 and a 2nd exit path; shadow +30; 3A +30. The real leg is counts only; its CI shows from n = 8 (Q1, answered 2026-12-08) | shadow/3A ≥ 30: **~2027-02-26**. Real ≥ 5: **~late June 2027** (~06-25) absent a 10× profit-take |
 | 4 | 4A over resolved real positions: (i) every M ≥ 0; (ii) median M ≤ 1; (iii) every close a §6a exit with M agreeing; (iv) #{M ≥ 1} inside the 95% binomial region around 0.23 | Not evaluable: N = 0 | Needs the resolutions of (2). It is read over the same rows | Same date as (2)'s real leg. It can **fail**: at today's marks (illustration only) the first five to resolve would have a median M of 1.12, failing (ii) |
-| 5 | The adopted §3 mechanics rows (and the original condition-5 list) | 1 of 10 rows has its evidence on file (kill rule) and 1 more (key names) is on file but due a re-read; 1 is context only. **7 are OPEN** | Separate paper account (exits drill, foreign quantity); the live smoke (slippage, reserve); operator acts (approval level, ceiling value, page test) | Rows needing the **separate paper account**: ~2–4 weeks after the operator creates it (pending since 2026-11-18). Rows needing the **live smoke**: by design, the last step before arming. Overall: not before (2) |
+| 5 | The adopted §3 mechanics rows (and the original condition-5 list) | 1 of 10 rows has its evidence on file (kill rule) and 1 more (key names) is on file but due a re-read; 1 is context only. **7 are OPEN** | The DEV paper-account drills (exits drill, foreign quantity; plan in draft #573); the live smoke (slippage, reserve); operator acts (approval level, ceiling value, page test) | Drill rows: the #573 sessions start **Mon 2026-12-14**, so evidence from mid/late December. Rows needing the **live smoke**: by design, the last step before arming. Overall: not before (2) |
 
 **The binding condition is (2)'s real leg.** Nothing the code can do makes a 6–12-month position resolve sooner: the
 earliest any entry made today can time-stop is ~159 days out (`tenor_min_days` 180 − `time_stop_dte` 21), i.e.
-mid-May 2027. So **T4 cannot be unlocked before roughly late May 2027 under 2B + 4A**, and later if Q1 resolves to
-"the real CI must render".
+mid-May 2027. So **T4 cannot be unlocked before roughly late June 2027 under 2B + 4A** (late May only if an entry made
+in the next weeks picks a June-2027 expiry).
 
 ## Condition (2): null reads live-plumbed
 
@@ -45,7 +45,8 @@ The p95 and CI therefore render as "accruing — n=0" in all three books (`dashb
 plumbing exists: `null_hierarchy` and `performance` compute per-book p95 + a 90% bootstrap CI on each dashboard
 read. Two notes on "rendering":
 - **The CI is suppressed below n = 8** (`MIN_CI_N = 8`, `dashboard_data.py:57`, flagged "small-n (<8) — CI
-  suppressed"). At the rule's real-book minimum of 5, the real CI will not render. See Q1.
+  suppressed"). **Answered by the operator 2026-12-08 (Q1):** 2B's real leg is ≥ 5 resolved across ≥ 2 exit paths
+  as counts, and its CI is shown from n = 8 (`MIN_CI_N`); the shadow and 3A legs keep their CIs at ≥ 30.
 - **The scoreboard does not yet read 2B.** `t4_scoreboard` still returns `verdict: None` for (2), with the resolved
   counts in `detail`; the web API (`dashboard_web/api/status.py:74`) replaces any null-verdict detail with
   "deferred to operator", so the live page shows neither the counts nor the 2B thresholds. The 11-12 record names "the
@@ -79,8 +80,9 @@ real book above 1.33×):**
   expiry. Exit paths: PL's expiry plus the time-stops makes **2 distinct paths** by ~04-30, provided PL is in fact
   orphaned. If PL's bid clears 0.05 at 12-28, every early resolution is a time-stop and the 2nd path waits for a
   10× profit-take or another orphan, which could take much longer (see Q2).
-- *Real book, 8 resolutions (if Q1 needs the real CI).* Two more fills must happen and resolve; the earliest an entry
-  made today can resolve is ~mid-May 2027, and recent fills chose 7–10-month tenors. Realistically **Jul–Sep 2027**.
+- *Real book, 8 resolutions (when the real CI first shows; not a pass requirement per Q1).* Two more fills must
+  happen and resolve; the earliest an entry made today can resolve is ~mid-May 2027, and recent fills chose
+  7–10-month tenors. Realistically **Jul–Sep 2027**.
 - *The kill rule's dry leg* (binds 2027-04-01 absent a real close with `realized_pnl > 0`) will almost certainly trip on
   04-01: the only real close before then is PL, a loss. That halts new real entries from 04-01. FLNC and RDW, if they
   close above entry on ~04-30, would release it. This does not stop the resolutions above (open positions are not
@@ -144,24 +146,24 @@ operator marks one.
 
 | Row | Pass rule (draft §3, adopted) | Status | Evidence | What remains |
 |---|---|---|---|---|
-| Exits proven end to end | each of profit-take, time-stop and expiry closed by the system on the paper account, the journal equal to the venue afterwards; #444 and #451 closed | **OPEN** | #451 CLOSED (2026-11-10). #444 **OPEN**: the orphan policy is in code (#527, merged 2026-11-19), and Alpaca's expiry policy is documented in its comments (2026-11-20), with three possible follow-ups. #466 **OPEN**: `scripts/drill_exit_paths.py` exists; the drill has never run. The real book has never closed a position. | The separate rehearsal paper account (the operator's act, pending since 11-18); run #466 there; decide #444's follow-ups and close it. The real book's first exits (PL ~12-28/01-15) add evidence but are not this row's rule. |
+| Exits proven end to end | each of profit-take, time-stop and expiry closed by the system on the paper account, the journal equal to the venue afterwards; #444 and #451 closed | **OPEN** | #451 CLOSED (2026-11-10). #444 **OPEN**: the orphan policy is in code (#527, merged 2026-11-19), and Alpaca's expiry policy is documented in its comments (2026-11-20), with three possible follow-ups. #466 **OPEN**: `scripts/drill_exit_paths.py` exists; the drill has never run. The real book has never closed a position. | Run #466 on DEV's existing paper account (operator decision 2026-12-08; drill plan in draft #573, sessions from Mon 12-14); decide #444's follow-ups and close it. The real book's first exits (PL ~12-28/01-15) add evidence but are not this row's rule. |
 | Measured slippage | the one-contract live round trip under a hard `< $X` cap with the operator's go; fill vs mid recorded; a haircut applied to paper results | **OPEN** | #467 OPEN. Decision 6 (2026-11-12): the live smoke is deferred until arming is on the table. | The live smoke, at arming time, on the operator's go and cap. |
 | Kill rule complete | the dry leg in code, with the conformance note | **Evidence on file** | #465 CLOSED; #487 and #489 merged 2026-11-12; PREREG_THEMATIC_CONVEXITY §6 conformance notes. Live: not tripped, drawdown 7.32% (halt 20%), dry since 2026-07-01, binds 2027-04-01. | The operator's mark. |
 | Options approval level | single-leg long options allowed; multi-leg too if `vertical_for_over_cap` is on | **OPEN** | **UNVERIFIED:** the live account's level. (As CC recalls Alpaca's scheme, level 2 covers buying calls and puts and level 3 adds spreads; not checked here.) | The operator reads the live account's level, read-only. |
 | Shared-account reserve exercised | one live buy shows the options-buying-power read and the $5,250 reserve applied | **OPEN** | `safety.shared_account_reserve_usd` 5250 in `config.json`; `_reserve_precheck` in code. Never exercised live. | The live smoke. |
-| Foreign-quantity check exercised | one read against a contract held outside this journal returns that quantity and vetoes | **OPEN** | 0 `veto-foreign-quantity` rows ever in DEV's `convexity_eval`. The PROD rehearsal (12-05 record) did not exercise it: PROD ran DRY_RUN, so its AG never reached the venue. | Hold a contract outside the journal on the separate paper account and run one entry attempt against it. |
+| Foreign-quantity check exercised | one read against a contract held outside this journal returns that quantity and vetoes | **OPEN** | 0 `veto-foreign-quantity` rows ever in DEV's `convexity_eval`. The PROD rehearsal (12-05 record) did not exercise it: PROD ran DRY_RUN, so its AG never reached the venue. | Hold a contract outside the journal on DEV's paper account and run one entry attempt against it (the #573 drill plan is the route). |
 | Live notional ceiling set | `safety.live_max_order_notional` or env `LIVE_MAX_ORDER_NOTIONAL` set, and the close question decided | **OPEN** (half done) | The close question is decided: §3b (2026-11-12), opening orders only; #473 CLOSED. No value in `config.json`. The PROD `.env` read of 11-12 lists no ceiling (UNVERIFIED that it is absent: that read listed four flags and the key names only). | The operator sets the value. |
 | Key names | `ALPACA_LIVE_KEY_ID`/`_SECRET_KEY` present; no legacy name | **Evidence on file** (re-read due) | 2026-11-12 operator read: the live pair only, no legacy names. 2026-12-05: PROD's `.env` restored byte for byte from the pre-rehearsal copy (sha256 match). | A names-only re-read at arming. #541 (the inert arming PR) changes which pair the deploy accepts. |
 | Page path tested | a test page from PROD arrives and reads as PROD | **OPEN** (UNVERIFIED) | During the rehearsal PROD's pages were tagged `[PROD]` (STANDING_STATE). The 12-05 result record does not say a PROD page arrived. | The operator confirms a `[PROD]` page arrived during the rehearsal, or a test page is sent under the arming `.env`. |
 | Layer scoreboard | context only, not a gate | **n/a** | #453 CLOSED (folded into PREREG_CHEAP_THEN_REPRICED). | — |
 
 **Outside the rows but on the same path** (named so nothing is assumed): #541, the inert arming PR, is a draft; #557's
-venue assumptions also wait on the separate paper account (12-05 record); #469 (capital ladder) is deferred; and
+venue probe runs on DEV's existing paper account (operator 2026-12-08; #573); #469 (capital ladder) is deferred; and
 "this dashboard" does not yet read 2B, 4A or the §3 rows (draft §6).
 
-**When (5) can pass:** the paper-account rows need about 2–4 weeks once the operator creates the account and its
-Pushover token: the drill, the foreign-quantity read, #463 and #557's checks run as out-of-band scripts and touch no
-stamp, so the 12-07 → 12-18 freeze does not hold them. The operator-only rows (approval level, ceiling value, page
+**When (5) can pass:** the paper-account rows run on DEV's existing paper account (operator decision 2026-12-08)
+under the drill plan in draft #573, sessions from Mon 2026-12-14: the drill, the foreign-quantity read, #463 and
+#557's probe run as out-of-band scripts and touch no stamp, so the 12-07 → 12-18 freeze does not hold them. The operator-only rows (approval level, ceiling value, page
 confirmation) take a day each. The live-smoke rows are last by design. None of this is the bottleneck: (2) is.
 
 ## The shared live account
@@ -173,12 +175,9 @@ PROD's **host** (the `trading-bot` service), not the account or its keys.
 
 ## Open questions for the operator
 
-1. **Q1. Does "the p95 and bootstrap CI rendering for all three books" require the real book's CI to show?** The
-   dashboard suppresses CIs below n = 8 by design (`MIN_CI_N`), so at 5 resolved real positions the real CI reads
-   "small-n (<8) — CI suppressed". Readings: (a) the suppressed-with-flag state counts as rendering (T4 earliest ~late
-   May–June 2027); (b) the real CI must show, i.e. ≥ 8 real resolutions (~Jul–Sep 2027); (c) lower `MIN_CI_N` for
-   the real book (a display change, but the reason for the floor was that a small-n bootstrap "reads deceptively
-   tight"). CC's view: (a) matches "plumbing, not significance", but it is the operator's call.
+1. **Q1. ANSWERED (operator word 2026-12-08; being recorded in STANDING_STATE in a separate PR).** 2B's real leg is
+   ≥ 5 resolved across ≥ 2 exit paths, as counts; its CI is shown from n = 8 (the dashboard's `MIN_CI_N`). The shadow
+   and 3A legs keep their CIs at ≥ 30. So (2)'s earliest plausible date stays **~late June 2027**.
 2. **Q2. Does an orphaned time-stop that ends at expiry count as the "expiry" exit path?** PL #1 is the likely first
    case. If it does not, the 2nd exit path may need a 10× profit-take, which could push (2) far out.
 3. **Q3. The construction of 4A(iv)'s interval.** This read uses the equal-tailed acceptance region of
@@ -188,7 +187,7 @@ PROD's **host** (the `trading-bot` service), not the account or its keys.
    fails because puts paid, does that block T4 as written, or does the operator want to restate the intent before
    any real position resolves? Any change now is still blind (N = 0); after the first resolutions it would not be.
 5. **Q5. The §5b file-structure refactor** (in condition 5's original text): is it still required, done, or dropped?
-6. **Q6. The separate rehearsal paper account and its Pushover token.** Three §3 rows, #463 and #557's checks wait on
-   it.
+6. **Q6. ANSWERED (operator 2026-12-08):** no separate paper account; the #466/#463 drills and the #557 venue probe
+   run on DEV's existing paper account, per the drill plan in draft #573 (sessions from Mon 2026-12-14).
 7. **Q7. A follow-up to make the scoreboard read 2B, 4A and the §3 rows** (and to stop the web API from dropping the
    resolved counts behind "deferred to operator")? It would only render, never adjudicate.
