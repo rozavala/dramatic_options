@@ -16,12 +16,13 @@ that differs from the newest banner is a FINDING unless STANDING_STATE records a
 
 0. If today is not a US market day, report that and stop. Otherwise, on EVERY market day and before anything else,
    read the record of today's pages: (a) the notes of today's `runs` rows (the L1 and the L2 `--monitor` ticks): each
-   `market_read: FAILED …`, `entries DROPPED: …` or `exits DEFERRED: …` segment (the ENTRIES SKIPPED / ENTRIES DROPPED
-   / EXIT DEFERRED pages, #558) is a FINDING; quote it with its tail if any (`paged <date>`, `paged <date> earlier`,
-   `(re-sent run #N's page); paged <date>`, `page NOT delivered <date>`; a `market_read: FAILED after the council …`
-   that dropped nothing has none); (b) any `convexity_positions` row, whatever its status (pending entries and carry
-   intent rows included), whose rationale `paged` map holds today's date for "ORDER OUTCOME UNKNOWN" or "CLOSE ENDED
-   BY VENUE — retrying" (#554) is a FINDING. Say for each whether the page was delivered: the `paged` stamp is written
+   `market_read: FAILED …`, `entries DROPPED: …`, `exits DEFERRED: …` or `kill_rule: TRIPPED …` segment (the ENTRIES
+   SKIPPED / ENTRIES DROPPED / EXIT DEFERRED pages, #558, and the "Kill rule tripped" page, #561) is a FINDING; quote it
+   with its tail if any (`paged <date>`, `paged <date> earlier`, `(re-sent run #N's page); paged <date>`, `(run #N's
+   trip; the drawdown latch paged it); paged <date>`, `page NOT delivered <date>`; a `market_read: FAILED after the
+   council …` that dropped nothing has none); (b) any `convexity_positions` row, whatever its status (pending entries and
+   carry intent rows included), whose rationale `paged` map holds today's date for "ORDER OUTCOME UNKNOWN", "CLOSE ENDED
+   BY VENUE — retrying" (#554) or "EXIT READ FAILED" (#565) is a FINDING. Say for each whether the page was delivered: the `paged` stamp is written
    only on delivery, and `journalctl -u dramatic-options-l1` / `-u dramatic-options-l2` log "page … not delivered —
    retried next tick" (a re-sent run-note page: "… not delivered — retried next run") for one that was not. Then, if
    `MAX(run_id) FROM council_proposals` is the run the newest banner already graded (an L1 whose market read failed at
