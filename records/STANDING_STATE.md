@@ -425,6 +425,11 @@ The header's absence is itself a signal.
 - **Fri 2026-12-18:** the probe segment's 10th session → the §10.12 look (Read 1, Read 2, RDW `include=false`,
   carry confirmation).
 - **January 2027 (first L1):** `council.monthly_spend_page_usd.anthropic` back to $10 (dated edit, §10.12).
+- **Sat–Sun 2027-01-02/03 (operator's "merge"; deploy weekend):** the backfill quota `per_week` 1 → 2
+  (PREREG_THEMATIC_CONVEXITY §5 amendment 2026-12-08; draft PR on `protocol/backfill-per-week-2`). Merge and deploy
+  DEV before the Sun 01-03 L0; `frame_version` `frame-a4f963302d10` → `frame-808650018050`; first council L1 under it
+  Mon 01-04. The backfill trigger is off while 6 slots are committed (the 28-day lookback must stay ≤ 5), so it is
+  not expected to send a candidate before ~02-12 (after PL #1 expires 01-15).
 
 ## Board & book
 - Box: DEV = main **`fc81fff` (#564; app started 2026-12-06 02:22 UTC)** = origin/main at W49, running the boundary-B merge set.

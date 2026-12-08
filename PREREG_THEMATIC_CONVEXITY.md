@@ -297,6 +297,40 @@ stop. No edge claim.
 
 **Backfill conformance note (2026-11-18, operator word "Aligned with your suggestions"; #471):** a name the real book already holds (open, closing or pending, as `state.entry_blocked_symbols` reads them, plus live carry intents from `state.carried_convexity_positions`) is removed from the backfill candidate pool **before** ranking, and the removals are logged. Before this, a held name could take one of the `candidates` places and then be skipped at the gate (`skip-already-open`), wasting the week's slot. The quota, `used_this_week`, the ranking and the gates are unchanged. Lands at boundary B, **Mon 2026-12-07** (a change to what reaches the gates, recorded with the boundary's segment).
 
+**Amendment 2026-12-08 — backfill quota 1 → 2 per week (operator word 2026-12-08, "Yes", to CC's suggestions;
+effective at the Mon 2027-01-04 L1).** *Written before the config edit lands.*
+- **What changes:** `convexity_book.backfill.per_week` goes from 1 to 2. At most two backfill entries may open in any
+  trailing 7 days, counted as the 2026-11-03 quota bullet counts them; a carry attempt is still never a second entry.
+- **Why:** entry flow. Since 2026-10-01 the council has produced only 3 above-floor verdicts and the real book has
+  made 5 entries (4 of them backfill). The book holds 6 of its 15 slots and about half its premium budget ($5,010 of
+  $10,000 committed at 2026-12-08). More resolved real positions, sooner, is what T4 condition (2) waits on (≥ 5
+  resolved real positions over ≥ 2 exit paths; reading of 2026-12-08).
+- **What does NOT change:** the §4 gate (IV/RV ≤ 1.2, skew ≤ 10 vol pts, fail-closed), §3 eligibility, the side
+  guard, the dual-read veto, the per-name and cluster caps, flat-by-slots sizing, the 10% book, the 15-slot limit,
+  the §6 kill rule, the trigger (`empty_slots_min` 10, `lookback_days` 28), the pool and its #471 held-name rule, the
+  ranking, `candidates` 3, and the pre-stated stop rule (8 entries / 90 days / +25 pp). Conviction still never sizes.
+- **Expected effect, and its limits:**
+  - *The trigger is the binding limit, not the quota.* The trigger fires only when committed slots were ≤ 5 on every
+    day of the trailing 28. The book has held 6 since the UUUU entry (2026-12-02), so the backfill is not firing today
+    and this edit does nothing until the trigger re-arms. PL #1 (`PL270115C00040000`) is expected to stay OPEN as an
+    orphaned time-stop (its bid is under `min_close_bid`; §3c, #444) until it expires on 2027-01-15. If nothing else
+    opens or closes, committed falls to 5 on about 01-15 and the trigger can first fire about **2027-02-12**. The
+    first L1s under this amendment (01-04 onwards) will most likely send no backfill candidates.
+  - *What it does once the trigger fires:* the trigger is read once per L1, before entries. From 5 committed, the
+    first entry takes the book to 6 and switches the trigger off at the next L1. So the practical gain is up to **one
+    more entry per idle episode** (two in the L1 where the trigger fires, if two of the 3 candidates clear every gate),
+    and up to one more per week while the book sits at ≤ 4.
+  - *It does not bring T4 earlier.* An entry needs ≥ 180 days of tenor and time-stops at 21 DTE, so nothing entered
+    now can resolve before mid-May 2027. The binding T4 leg is resolutions, and this adds only to the entries that
+    will resolve after that.
+- **Stamp:** the backfill block sits under `convexity_book`, which `config_loader.frame_version` hashes, so the edit
+  moves `frame_version` **`frame-a4f963302d10` → `frame-808650018050`** (comments excluded). It is a §5 risk-frame
+  boundary, like the 2026-11-03 enabling edit. `model_mix["backfill"]` (`held_excluded_v1`) names the pool rule, not
+  the quota; it does not move. `records/segment_register.md` lists the move as staged.
+- **Landing:** merged and deployed on the 2027-01-02/03 weekend on the operator's "merge". The first run after deploy
+  carries the new frame (likely the Sun 01-03 L0); the first council L1 under it is Mon 2027-01-04. This is after the
+  12-07 → 12-18 stamp freeze. To revert, set `per_week` back to 1 by a dated edit, which moves `frame_version` again.
+
 **Amendment 2026-11-03b — wide debit call verticals for over-cap names (operator word 2026-11-03; draft D3;
 calibration v2 Rule V: CANDIDATE, `records/2026-11-03_calibration_v2_finding.md`).** *Written before the
 order-path code.* Nine names (NVDA, LHX, LMT, CEG, NOC, ETN, VRT, PWR, GEV on the 11-01 read) cannot take one

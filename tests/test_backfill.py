@@ -247,3 +247,30 @@ def test_the_backfill_stamp_rides_model_mix_only_while_on(convexity_db):
         orchestrator._stamp_council_health(convexity_db, run_id, cfg, FakeRouter(), catalysts=None)
         mix = json.loads(convexity_db.execute("SELECT model_mix FROM runs WHERE id=?", (run_id,)).fetchone()["model_mix"])
         assert mix.get("backfill") == want
+
+
+def test_two_per_week_opens_two_in_the_firing_l1_and_then_stops(convexity_db, monkeypatch):
+    # PREREG §5 amendment 2026-12-08: per_week 2 lets the second ranked candidate open in the same L1.
+    _no_kill(monkeypatch)
+    cfg = _cfg(per_week=2)
+    themes, res = _l1(convexity_db, cfg, ["FCX", "SYM01", "SYM02", "SYM03"])
+    assert [t.symbol for t in themes] == ["SYM03", "FCX", "SYM01"]
+    assert res.opened == 3
+    d = _decisions(convexity_db)
+    assert d["FCX"] == "open" and d["SYM01"] == "open"
+    # Next session, same week: two backfill entries used, so the quota is spent.
+    themes2, res2 = _l1(convexity_db, cfg, ["SYM01"], clock=FixedClock(NOW + timedelta(days=1)))
+    assert themes2 == [] and res2.opened == 0
+
+
+def test_live_config_backfill_quota_and_frame_stamp():
+    # Pins the 2026-12-08 amendment's config edit (effective 2027-01-04) and the frame_version it stamps. A later
+    # frozen-frame edit must update the pinned stamp here and add its own segment-register row.
+    import config_loader
+
+    cfg = json.loads((Path(__file__).resolve().parent.parent / "config.json").read_text())
+    s = backfill.settings(cfg)
+    assert s is not None and s.per_week == 2
+    assert (s.empty_slots_min, s.lookback_days, s.candidates) == (10, 28, 3)
+    assert (s.stop_min_aged, s.stop_age_days, s.stop_excess_pp) == (8, 90, 0.25)
+    assert config_loader.frame_version(cfg) == "frame-808650018050"
