@@ -71,7 +71,11 @@ def _sandbox_helper(root: Path, systemctl: Path | None = None, home: Path | None
                      ('SYSTEMD_ANALYZE="/usr/bin/systemd-analyze"',
                       f'SYSTEMD_ANALYZE="{analyze or root / "no-systemd-analyze"}"'),
                      ('    CALLER_HOME=$(getent passwd "$CALLER_USER" | cut -d: -f6) || refuse',
-                      f'    CALLER_HOME="{home or _HOME}" || refuse')):
+                      f'    CALLER_HOME="{home or _HOME}" || refuse'),
+                     # #541's arming marker: in the sandbox, ``root``/etc/live-armed owned by this uid (absent until
+                     # a test arms it with _arm)
+                     ('LIVE_MARKER="/etc/dramatic-options/live-armed"', f'LIVE_MARKER="{root / "etc" / "live-armed"}"'),
+                     ('LIVE_MARKER_OWNER_UID=0', f'LIVE_MARKER_OWNER_UID={os.getuid()}')):
         assert text.count(old) == 1, old
         text = text.replace(old, new)
     helper = bindir / "dramatic-options-deployctl"
@@ -108,6 +112,17 @@ def h(tmp_path):
     return _sandbox_helper(tmp_path / "h")
 
 
+def _arm(dst: Path, content: str = "PROD\n", file_mode: int = 0o644, dir_mode: int = 0o755) -> Path:
+    """Write the sandbox helper's marker (``<root>/etc/live-armed``; ``dst`` is ``<root>/dst``)."""
+    etc = dst.parent / "etc"
+    etc.mkdir(exist_ok=True)
+    marker = etc / "live-armed"
+    marker.write_text(content)
+    marker.chmod(file_mode)
+    etc.chmod(dir_mode)
+    return marker
+
+
 # ── the allowlist mirrors scripts/systemd/ and covers every unit deploy.sh controls ──────────────────────────────────
 def test_install_allowlist_is_exactly_the_files_in_scripts_systemd():
     assert sorted(_helper_array("INSTALL_UNITS")) == sorted(p.name for p in SYSTEMD.iterdir() if p.is_file())
@@ -134,6 +149,8 @@ def test_retired_units_are_not_installable_files():
 @pytest.mark.parametrize("name", sorted(p.name for p in SYSTEMD.iterdir() if p.is_file()))
 def test_every_rendered_template_installs(h, name, env, live):
     helper, dst, log = h
+    if live:
+        _arm(dst)
     body = _render(name, env, live)
     r = _run(helper, "install", name, stdin=body)
     assert r.returncode == 0, r.stderr
@@ -333,6 +350,32 @@ def test_the_repo_root_must_resolve_inside_the_callers_home(h, tmp_path):
             assert "REFUSED" in r.stderr
 
 
+def test_a_grep_error_fails_the_scan_closed(tmp_path):
+    """The control-byte scan treats a grep error (exit 2) as a refusal, never as 'no match'."""
+    helper, dst, _ = _sandbox_helper(tmp_path / "h")
+    text = helper.read_text()
+    old = "    grep -q $'[\\x01-\\x09\\x0b-\\x1f\\x7f]' \"$file\" || rc=$?"
+    assert text.count(old) == 1
+    helper.write_text(text.replace(old, "    (exit 2) || rc=$?"))     # simulate grep failing
+    r = _run(helper, "install", L1, stdin=_render(L1))
+    assert r.returncode == 2 and "could not scan" in r.stderr, r.stderr
+    assert list(dst.iterdir()) == []
+
+
+def test_the_advisory_dir_is_removed_even_when_the_helper_is_killed(tmp_path):
+    seen = tmp_path / "seen"
+    analyze = tmp_path / "analyze"
+    # record the unit path it was given, then SIGTERM the helper (timeout's parent) mid-verify
+    analyze.write_text(f'#!/bin/bash\necho "${{@: -1}}" > {seen}\nkill -TERM "$(ps -o ppid= -p $PPID)"\nexit 0\n')
+    analyze.chmod(0o755)
+    helper, dst, _ = _sandbox_helper(tmp_path / "h", analyze=analyze)
+    r = _run(helper, "install", L1, stdin=_render(L1))
+    assert r.returncode != 0 and seen.exists()
+    vdir = Path(seen.read_text().strip()).parent
+    assert vdir.name.startswith("dramatic-options-deployctl.") and not vdir.exists(), vdir
+    assert list(dst.iterdir()) == []                         # killed before the rename: nothing installed, no temp
+
+
 def test_systemd_analyze_is_advisory_only(tmp_path):
     analyze = tmp_path / "analyze"
     analyze.write_text('#!/bin/sh\necho "analyze: $*" >&2\nexit 1\n')
@@ -345,6 +388,162 @@ def test_systemd_analyze_is_advisory_only(tmp_path):
     bad = body.replace(f"User={ME}", "User=root")
     r = _run(helper, "install", "dramatic-options-l2.service", stdin=bad.replace("orchestrator\n", "orchestrator --monitor\n"))
     assert r.returncode == 2 and "analyze:" not in r.stderr        # the gate decides first; analyze never overrides it
+
+
+# ── #574 round 2, M2: `--live` only under #541's root-owned marker ──────────────────────────────────────────────────
+@pytest.mark.parametrize("name", LIVE_UNITS)
+def test_live_is_refused_without_the_marker(h, name):
+    helper, dst, _ = h
+    r = _run(helper, "install", name, stdin=_render(name, "PROD", live=True))
+    assert r.returncode == 2 and "--live" in r.stderr and "marker" in r.stderr, r.stderr
+    assert list(dst.iterdir()) == []
+
+
+def _marker_case(dst: Path, case: str) -> None:
+    etc = dst.parent / "etc"
+    if case == "symlink":
+        real = dst.parent / "real-marker"
+        real.write_text("PROD\n")
+        etc.mkdir()
+        (etc / "live-armed").symlink_to(real)
+    elif case == "dir symlink":
+        real = dst.parent / "real-etc"
+        real.mkdir()
+        (real / "live-armed").write_text("PROD\n")
+        etc.symlink_to(real)
+    elif case == "a directory":
+        etc.mkdir()
+        (etc / "live-armed").mkdir()
+    else:
+        content, fmode, dmode = {
+            "names DEV": ("DEV\n", 0o644, 0o755),
+            "two lines": ("PROD\nPROD\n", 0o644, 0o755),
+            "empty": ("", 0o644, 0o755),
+            "extra word": ("PROD now\n", 0o644, 0o755),
+            "lower case": ("prod\n", 0o644, 0o755),
+            "group-writable file": ("PROD\n", 0o664, 0o755),
+            "other-writable file": ("PROD\n", 0o646, 0o755),
+            "group-writable dir": ("PROD\n", 0o644, 0o775),
+            "unreadable": ("PROD\n", 0o000, 0o755),
+        }[case]
+        _arm(dst, content, fmode, dmode)
+
+
+_BAD_MARKERS = ["symlink", "dir symlink", "a directory", "names DEV", "two lines", "empty", "extra word", "lower case",
+                "group-writable file", "other-writable file", "group-writable dir", "unreadable"]
+
+
+_MARKER_REASONS = {"symlink": "is a symlink", "dir symlink": "directory", "a directory": "not a regular file",
+                   "unreadable": "unreadable", "names DEV": "does not name 'PROD'", "two lines": "exactly one line",
+                   "group-writable file": "group- or other-writable", "group-writable dir": "group- or other-writable"}
+
+
+@pytest.mark.parametrize("case", _BAD_MARKERS)
+def test_live_is_refused_under_a_bad_marker(h, case):
+    helper, dst, _ = h
+    _marker_case(dst, case)
+    r = _run(helper, "install", L1, stdin=_render(L1, "PROD", live=True))
+    assert r.returncode == 2 and "marker" in r.stderr, r.stderr
+    assert _MARKER_REASONS.get(case, "marker") in r.stderr, r.stderr
+    assert not (dst / L1).exists()
+
+
+def test_a_marker_not_owned_by_the_owner_uid_is_refused(tmp_path):
+    helper, dst, _ = _sandbox_helper(tmp_path / "h")
+    text = helper.read_text().replace(f"LIVE_MARKER_OWNER_UID={os.getuid()}", "LIVE_MARKER_OWNER_UID=0")
+    helper.write_text(text)
+    _arm(dst)   # owned by this (non-root) uid
+    r = _run(helper, "install", L1, stdin=_render(L1, "PROD", live=True))
+    assert r.returncode == 2 and "owned by uid" in r.stderr, r.stderr
+
+
+def test_live_needs_a_prod_unit_even_with_a_marker(h):
+    helper, dst, _ = h
+    _arm(dst, "DEV\n")
+    r = _run(helper, "install", L1, stdin=_render(L1, "DEV", live=True))      # only PROD can be armed
+    assert r.returncode == 2 and "PROD" in r.stderr, r.stderr
+    _arm(dst, "PROD\n")
+    r = _run(helper, "install", L1, stdin=_render(L1, "DEV", live=True))      # the marker names PROD, the unit DEV
+    assert r.returncode == 2, r.stderr
+    body = _render(L1, "PROD", live=True).replace("Environment=DRAMATIC_ENV=PROD\n", "")
+    r = _run(helper, "install", L1, stdin=body)                                 # no DRAMATIC_ENV at all
+    assert r.returncode == 2, r.stderr
+    body = _render(L1, "PROD", live=True) + "[Service]\nEnvironment=DRAMATIC_ENV=PROD\n"
+    r = _run(helper, "install", L1, stdin=body)                                 # DRAMATIC_ENV twice, even if equal
+    assert r.returncode == 2 and "exactly one Environment=DRAMATIC_ENV" in r.stderr, r.stderr
+    assert not (dst / L1).exists()
+
+
+@pytest.mark.parametrize("content", ["PROD\n", "PROD", "PROD  \n", "PROD\n\n"])
+def test_a_valid_marker_lets_live_install(h, content):
+    helper, dst, _ = h
+    _arm(dst, content)
+    body = _render(L1, "PROD", live=True)
+    r = _run(helper, "install", L1, stdin=body)
+    assert r.returncode == 0, r.stderr
+    assert (dst / L1).read_text() == body
+
+
+def test_the_marker_never_matters_without_live(h):
+    helper, dst, _ = h
+    _marker_case(dst, "names DEV")
+    assert _run(helper, "install", L1, stdin=_render(L1, "PROD")).returncode == 0
+
+
+# ── #574 round 2: the two repo_ok checks the realpath check does not cover ──────────────────────────────────────────
+def test_a_symlink_outside_the_home_that_resolves_inside_is_refused(h, tmp_path):
+    helper, _, _ = h
+    link = tmp_path / "outlink"
+    link.symlink_to(_repo())
+    r = _run(helper, "install", L1, stdin=_render(L1, repo=link))
+    assert r.returncode == 2 and "WorkingDirectory" in r.stderr, r.stderr
+
+
+def test_a_regular_file_as_working_directory_is_refused(h):
+    helper, _, _ = h
+    afile = _HOME / "afile"
+    afile.write_text("")
+    r = _run(helper, "install", L1, stdin=_render(L1, repo=afile))
+    assert r.returncode == 2 and "WorkingDirectory" in r.stderr, r.stderr
+
+
+# ── #574 round 2, L1: the retired unit is stop/disable only ──────────────────────────────────────────────────────────
+@pytest.mark.parametrize("verb", ["start", "restart", "enable", "is-active"])
+def test_the_retired_unit_cannot_be_started_or_enabled(h, verb):
+    helper, _, log = h
+    r = _run(helper, verb, "dramatic-options-dashboard.service")
+    assert r.returncode == 2 and "REFUSED" in r.stderr and _calls(log) == []
+
+
+@pytest.mark.parametrize("args", [("stop",), ("disable", "--now")])
+def test_the_retired_unit_can_be_stopped_and_disabled(h, args):
+    helper, _, log = h
+    r = _run(helper, *args, "dramatic-options-dashboard.service")
+    assert r.returncode == 0, r.stderr
+    assert _calls(log) == [" ".join(args) + " -- dramatic-options-dashboard.service"]
+
+
+# ── #574 round 2, M1: `check <verb> <unit>...` validates names exactly as <verb> would, and calls nothing ───────────
+@pytest.mark.parametrize("args,rc", [
+    (("check", "stop", L1_TIMER, L1, "dramatic-options-dashboard.service"), 0),
+    (("check", "enable", L1_TIMER, "dramatic-options-web.service"), 0),
+    (("check", "install", L1, "dramatic-options-notify@.service"), 0),
+    (("check", "stop", L1_TIMER, "dramatic-options-new.timer"), 2),
+    (("check", "install", "dramatic-options-dashboard.service"), 2),
+    (("check", "enable", "dramatic-options-dashboard.service"), 2),
+    (("check", "install", "dramatic-options-new.timer"), 2),
+    (("check", "stop"), 2),
+    (("check",), 2),
+    (("check", "check", L1), 2),
+    (("check", "daemon-reload", L1), 2),
+    (("check", "stop", "--now", L1), 2),
+    (("check", "list-timers", "dramatic-options-*", "--no-pager"), 2),
+])
+def test_check_validates_names_without_calling_systemctl(h, args, rc):
+    helper, dst, log = h
+    r = _run(helper, *args)
+    assert r.returncode == rc, r.stderr
+    assert _calls(log) == [] and list(dst.iterdir()) == []
 
 
 @pytest.mark.parametrize("env", [{}, {"SUDO_USER": "root"}, {"SUDO_USER": "no-such-user-542"},
@@ -390,8 +589,8 @@ _REFUSED_CALLS = [
     ("enable", "--root=/", L1_TIMER),
     ("stop", "-H", "host", L1),
     ("is-active", "--now", L1),
-    ("show", "--property=../x", L1),
-    ("show", "--timestamp=pretty", L1),
+    ("show", L1),                                           # not a verb since #574 round 2
+    ("show", "--property=ExecStart", L1),
     ("list-timers",),
     ("list-timers", "*", "--no-pager"),
     ("list-timers", "dramatic-options-*", "--no-pager", "--all"),
@@ -415,8 +614,6 @@ _ALLOWED_CALLS = [
     (("start", "dramatic-options-web.service"), "start -- dramatic-options-web.service"),
     (("restart", "dramatic-options-web.service"), "restart -- dramatic-options-web.service"),
     (("is-active", "--quiet", L1_TIMER), f"is-active --quiet -- {L1_TIMER}"),
-    (("show", "--timestamp=unix", "--property=NextElapseUSecRealtime", "--value", L1_TIMER),
-     f"show --timestamp=unix --property=NextElapseUSecRealtime --value -- {L1_TIMER}"),
     (("list-timers", "dramatic-options-*", "--no-pager"), "list-timers --no-pager -- dramatic-options-*"),
 ]
 
@@ -462,7 +659,7 @@ _TIMERS = sorted(f"dramatic-options-{t}.timer" for t in ("l0", "l1", "l2", "reac
 
 
 def run_deploy(tmp_path: Path, *, helper: bool, templates: dict[str, str] | None = None,
-               repo_helper_matches: bool = True, env: str = _DEV_ENV):
+               repo_helper_matches: bool = True, env: str = _DEV_ENV, patch: tuple[str, str] | None = None):
     """The real deploy.sh in a temp repo with stubbed sudo/systemctl/pkill/pip/npm/git and a temp SYSTEMD_DST.
     ``helper``: DEPLOYCTL points at the real helper (its paths pointed into the sandbox), else at a missing file.
     → (exit code, output, sudo calls, systemctl calls, enabled units, installed units)."""
@@ -482,6 +679,9 @@ def run_deploy(tmp_path: Path, *, helper: bool, templates: dict[str, str] | None
                      ('DEPLOYCTL="/usr/local/sbin/dramatic-options-deployctl"', f'DEPLOYCTL="{deployctl}"')):
         assert text.count(old) == 1, old
         text = text.replace(old, new)
+    if patch:
+        assert text.count(patch[0]) == 1, patch[0]
+        text = text.replace(*patch)
     (repo / "deploy.sh").write_text(text)
     shutil.copytree(SYSTEMD, repo / "scripts" / "systemd")
     for name, body in (templates or {}).items():
@@ -515,7 +715,12 @@ def _privileged(systemctl_calls: list[str]) -> list[str]:
         words = [w for w in c.split() if w != "--"]
         if words[0] == "show" or (words[0] == "is-active" and "--quiet" not in words):
             continue
-        out.append(" ".join(words))
+        opts = [w for w in words[1:] if w.startswith("-")]
+        units = [w for w in words[1:] if not w.startswith("-")]
+        if words[0] in ("stop", "disable") and units:     # the helper path stops/disables one unit per call (#574 M1)
+            out += [" ".join([words[0], *opts, u]) for u in units]
+        else:
+            out.append(" ".join(words))
     return out
 
 
@@ -568,4 +773,47 @@ def test_deploy_names_the_helper_once_at_a_fixed_path():
     assert "${DEPLOYCTL:-" not in text and "DEPLOYCTL=${" not in text
     # every privileged systemctl call goes through priv_systemctl; the only raw ones are its own fallback
     body = "\n".join(ln for ln in text.splitlines() if not ln.lstrip().startswith("#"))
-    assert re.findall(r"sudo (?:-n )?systemctl[^\n]*", body) == ['sudo systemctl "$@"']
+    # (twice: priv_systemctl and priv_systemctl_each, #574 round 2)
+    assert re.findall(r"sudo (?:-n )?systemctl[^\n]*", body) == ['sudo systemctl "$@"'] * 2
+
+
+# ── #574 round 2, M1: a helper older than the tree fails the deploy BEFORE anything is stopped ──────────────────────
+_NEW_SERVICE = ('"${SERVICE_PREFIX}-post-l1.service")', '"${SERVICE_PREFIX}-post-l1.service" "${SERVICE_PREFIX}-new.service")')
+_NEW_TIMER = ('"${SERVICE_PREFIX}-post-l1.timer")', '"${SERVICE_PREFIX}-post-l1.timer" "${SERVICE_PREFIX}-new.timer")')
+
+
+@pytest.mark.parametrize("forward", ["true", "false"])
+@pytest.mark.parametrize("how", ["a timer in TIMERS", "a service in SERVICES", "a new template"])
+def test_a_helper_older_than_the_tree_fails_the_deploy_before_anything_moves(tmp_path, forward, how):
+    env = _DEV_ENV.replace("FORWARD_ENABLED=true", f"FORWARD_ENABLED={forward}")
+    kw = {"a timer in TIMERS": {"patch": _NEW_TIMER},
+          "a service in SERVICES": {"patch": _NEW_SERVICE},
+          "a new template": {"templates": {"dramatic-options-new.timer":
+                                           (SYSTEMD / "dramatic-options-l1.timer").read_text()}}}[how]
+    code, out, sudo, sysctl, enabled, inst = run_deploy(tmp_path, helper=True, env=env, **kw)
+    assert code == 1, out
+    assert "older than this tree" in out and "reinstall" in out, out
+    assert "--- 1. Stopping" not in out                     # refused before STEP 1
+    assert _privileged(sysctl) == [] and inst == {} and enabled == []
+    assert all(" check " in c for c in sudo), sudo           # only the helper's name check ran
+
+
+def test_without_the_helper_a_new_timer_deploys_as_before(tmp_path):
+    code, out, sudo, *_ = run_deploy(tmp_path, helper=False, patch=_NEW_TIMER)
+    assert "older than this tree" not in out and not any("check" in c for c in sudo)
+
+
+def test_with_the_helper_stop_and_disable_go_one_unit_per_call():
+    """Even if the helper refuses one name (a rollback into a tree it does not know), every other unit is stopped."""
+    fake = ('DEPLOYCTL=/bin/true\n'                  # "installed": -x passes; sudo below is the stub
+            'sudo() { shift; shift; [ "${*: -1}" = bad.timer ] && return 2; echo "CALL $*"; }\n'
+            'pkill() { :; }\n')
+    script = ('TIMERS=("a.timer" "bad.timer" "b.timer")\nSERVICES=("a.service")\nDASHBOARD_SERVICE=d.service\n'
+              'WEB_SERVICE=w.service\n' + fake + _deploy_function("priv_systemctl") +
+              _deploy_function("priv_systemctl_each") + _deploy_function("stop_units") + "stop_units\n"
+              'forward_enabled() { echo false; }\n' + _deploy_function("apply_timers") + "apply_timers\n")
+    out = subprocess.run(["bash", "-c", script], capture_output=True, text=True, timeout=30)
+    assert out.returncode == 0, out.stderr
+    calls = [ln for ln in out.stdout.splitlines() if ln.startswith("CALL")]
+    assert calls == ["CALL stop a.timer", "CALL stop b.timer", "CALL stop a.service", "CALL stop d.service",
+                     "CALL stop w.service", "CALL disable --now a.timer", "CALL disable --now b.timer"], calls

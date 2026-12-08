@@ -114,6 +114,52 @@ priv_systemctl() {
     fi
 }
 
+# The same, one unit per call when the helper is installed (#574 round 2, M1): the helper refuses a WHOLE call over
+# one name it does not know, so a list would stop or disable nothing. Without the helper, today's single list call.
+# Usage: priv_systemctl_each <verb> [--now] <unit>...
+priv_systemctl_each() {
+    if [ ! -x "$DEPLOYCTL" ]; then
+        sudo systemctl "$@"
+        return
+    fi
+    local verb=$1 u rc=0
+    local -a opts=()
+    shift
+    if [ "${1:-}" = --now ]; then
+        opts=(--now)
+        shift
+    fi
+    for u in "$@"; do
+        sudo -n "$DEPLOYCTL" "$verb" ${opts[@]+"${opts[@]}"} "$u" || rc=$?
+    done
+    return "$rc"
+}
+
+# Before anything moves (#574 round 2, M1): with the helper installed, ask it whether it knows every unit this tree
+# will stop, disable, enable and install. A helper older than the tree (a unit added since the operator installed it)
+# refuses with exit 2; finding that out mid-deploy would leave timers running or unarmed, so the deploy stops here.
+# A no-op when the helper is absent.
+deployctl_preflight() {
+    [ -x "$DEPLOYCTL" ] || return 0
+    local src rc=0
+    local -a installs=()
+    for src in "$SYSTEMD_SRC"/*.service "$SYSTEMD_SRC"/*.timer; do
+        if [ -f "$src" ]; then installs+=("$(basename "$src")"); fi
+    done
+    { sudo -n "$DEPLOYCTL" check stop "${TIMERS[@]}" "${SERVICES[@]}" "$DASHBOARD_SERVICE" "$WEB_SERVICE" \
+        && sudo -n "$DEPLOYCTL" check enable "${TIMERS[@]}" "$WEB_SERVICE" \
+        && { [ "${#installs[@]}" -eq 0 ] || sudo -n "$DEPLOYCTL" check install "${installs[@]}"; }; } || rc=$?
+    [ "$rc" -eq 0 ] && return 0
+    if [ "$rc" -eq 2 ]; then
+        echo "--- DEPLOY REFUSED: $DEPLOYCTL is older than this tree (it does not know a unit above) ---"
+        echo "--- reinstall it from this checkout (DEPLOYMENT.md, The deployctl helper, step 2), then re-run. ---"
+    else
+        echo "--- DEPLOY REFUSED: could not run $DEPLOYCTL through sudo -n (exit $rc): check its sudoers rule. ---"
+    fi
+    echo "--- Nothing was stopped, installed or re-armed. ---"
+    exit 1
+}
+
 # Write one rendered unit file ($2) to $SYSTEMD_DST/$1 (#542): through the helper when it is installed (it checks the
 # name and the content and writes atomically), else the two pre-#542 sudo shapes. Classic sudo (PROD) allows the
 # wildcard rule `NOPASSWD: /usr/bin/cp /tmp/* /etc/systemd/system/*`; sudo-rs (DEV) refuses wildcards in arguments,
@@ -213,7 +259,7 @@ apply_timers() {
         done
     else
         echo "  FORWARD_ENABLED=false → timers installed-but-inert (no trading on this env)."
-        priv_systemctl disable --now "${TIMERS[@]}" 2>/dev/null || true
+        priv_systemctl_each disable --now "${TIMERS[@]}" 2>/dev/null || true
     fi
 }
 
@@ -255,7 +301,7 @@ apply_web_dashboard() {
 
 # Stop scheduling AND any in-flight oneshot so a `git reset` never lands under a live cycle (R4).
 stop_units() {
-    priv_systemctl stop "${TIMERS[@]}" "${SERVICES[@]}" "$DASHBOARD_SERVICE" "$WEB_SERVICE" 2>/dev/null || true
+    priv_systemctl_each stop "${TIMERS[@]}" "${SERVICES[@]}" "$DASHBOARD_SERVICE" "$WEB_SERVICE" 2>/dev/null || true
     # Belt-and-suspenders: reap a hand-started dashboard (the pre-service manual instance / an orphan).
     # PORT-qualified — real_options' dashboard is ALSO `streamlit run dashboard.py` on this host (port 8501),
     # so match ONLY our port (8601) to never SIGTERM theirs.
@@ -311,6 +357,7 @@ rollback_and_restart() {
 # =========================================================================
 # STEP 1: Stop timers + any in-flight cycle (before touching the checkout)
 # =========================================================================
+deployctl_preflight   # #574: refuse here, before STEP 1, if the installed helper does not know this tree's units
 echo "--- 1. Stopping timers / in-flight cycle... ---"
 stop_units
 

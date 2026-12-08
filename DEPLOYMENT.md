@@ -161,11 +161,19 @@ can start or edit any unit. PROD's `/usr/bin/cp /tmp/* /etc/systemd/system/*` wi
 deploy's SSH key included) could create the T4 arming marker `/etc/dramatic-options/live-armed` (#541). The marker
 would separate the arming *acts* but not the *privilege*.
 
+**After step 5 below** (the helper installed and every broad rule gone, ours and the sibling projects'), the deploy
+identity **cannot** become root, **cannot** create the marker, and **cannot** put `--live` on the scheduled L1/L2
+units unless the operator's marker is already there. It **can** still run `venv/bin/python -m orchestrator --live`
+by hand, as itself, against its own `.env`. The helper cannot stop that, because it is an ordinary process of a user
+who owns the checkout. That run trades live only if the triple gate's other two keys are also set in that `.env`:
+`PAPER=false` and `LIVE_TRADING_ENABLED=true`.
+
 **What.** `scripts/deployctl/dramatic-options-deployctl`, installed root-owned at
 `/usr/local/sbin/dramatic-options-deployctl`, is the only command the new rule allows. It accepts a fixed verb set
 (`install <unit>` from stdin, `daemon-reload`, `enable|disable [--now]`, `start|stop|restart`,
-`is-active [--quiet]`, `show`, `list-timers dramatic-options-* --no-pager`). It accepts only units in its allowlist,
-which mirrors `scripts/systemd/` plus the retired `dramatic-options-dashboard.service` (stop/disable only). It
+`is-active [--quiet]`, `list-timers dramatic-options-* --no-pager`, and `check <verb> <unit>...`, which validates
+names and runs nothing). It accepts only units in its allowlist, which mirrors `scripts/systemd/`, plus the retired
+`dramatic-options-dashboard.service`, which it will only stop or disable. It
 installs a unit only if it passes a **positive allowlist** (#574 review: a deny-list over systemd's unit grammar
 leaked):
 - No NUL, tab, CR or other control byte, and no line ending in `\`. Comment lines may carry UTF-8 prose.
@@ -177,14 +185,27 @@ leaked):
   `--live`), under the unit's `WorkingDirectory=`. That directory must be a real directory inside the deploy user's
   home, also once symlinks are resolved.
 - `User=`, `Group=`, `Type=` and `WorkingDirectory=` appear exactly once, and `User=`/`Group=` are the caller's own.
+- An `ExecStart=` that ends in `--live` installs only when the unit's one `DRAMATIC_ENV=` is `PROD` **and** #541's
+  arming marker `/etc/dramatic-options/live-armed` is valid. The helper checks the marker root-side with the same
+  rules as `scripts/live_arming.sh`:
+  - a regular file, not a symlink, readable;
+  - in a directory that is not a symlink;
+  - the file and its directory both owned by root and not group- or other-writable;
+  - exactly one line, equal to `PROD`.
 
 When `systemd-analyze` is present, it re-checks a unit that has passed. It is advisory: it never blocks or overrides
 the gate. Every refusal goes to stderr with exit 2.
 
 `deploy.sh` uses the helper **when `/usr/local/sbin/dramatic-options-deployctl` exists**. Until then it runs
-exactly the pre-#542 commands, so merging this changes nothing on either box. A unit the helper refuses fails the
-deploy at the end, like any stale unit. The deploy prints a WARNING when the installed helper differs from the
-checkout's copy.
+exactly the pre-#542 commands, so merging this changes nothing on either box.
+
+With the helper installed:
+- Before STEP 1, the deploy asks it (`check`) whether it knows every unit this tree stops, enables and installs. A
+  helper older than the tree fails the deploy right there, before anything is stopped, with "older than this tree:
+  reinstall it".
+- Stop and disable go one unit per call, so one refused name cannot leave the rest running.
+- A unit whose content the gate refuses fails the deploy at the end, like any stale unit.
+- The deploy prints a WARNING when the installed helper differs from the checkout's copy.
 
 > **A new unit file, a new directive, or a changed `ExecStart=`/`Environment=` value in a template needs a helper
 > reinstall** (step 2 below, on each box)
@@ -225,7 +246,26 @@ sudo -n /usr/local/sbin/dramatic-options-deployctl install dramatic-options-l1.t
 ```
 
 **5. Only after a green deploy through the helper**, and after the sibling-project check in the WARNING above,
-remove the broad rules. List them first with
+remove the broad rules.
+
+First, a one-time audit of what the broad rules could already have left in `/etc/systemd/system`. Run as the operator:
+
+```bash
+# a) drop-ins can override any directive of a unit the gate checked. Expect NO output:
+sudo find /etc/systemd/system /etc/systemd/system.control /run/systemd/system /run/systemd/system.control \
+    -maxdepth 1 -name 'dramatic-options-*.d' 2>/dev/null
+# b) our unit files must be regular, root-owned, 0644 files. Expect NO output (no symlink, nothing else):
+sudo find /etc/systemd/system -maxdepth 1 -name 'dramatic-options-*' \
+    \( ! -type f -o ! -user root -o -perm /022 \) -exec ls -ld {} +
+# c) the retired Streamlit unit: if it is still installed, remove it (the helper only stops and disables it):
+ls -l /etc/systemd/system/dramatic-options-dashboard.service 2>/dev/null \
+    && sudo rm /etc/systemd/system/dramatic-options-dashboard.service && sudo systemctl daemon-reload
+# d) what systemd actually runs for each of our units (each "# /..." header line names a file it read):
+systemctl cat 'dramatic-options-*' | grep '^# /'
+```
+
+Anything a) or b) prints, and any file d) names other than `/etc/systemd/system/dramatic-options-<unit>`, was not
+written by the helper: read it, and remove it before you go on. Then remove the broad rules. List them first with
 `sudo grep -rn 'systemctl\|/etc/systemd/system' /etc/sudoers /etc/sudoers.d/`, edit with `sudo visudo` (or
 `sudo visudo -f /etc/sudoers.d/<file>`), and run `sudo visudo -c` afterwards.
 
@@ -252,7 +292,8 @@ confirm.
   themselves. This is a read leak, not a write or execute path.
 - `notify@` keeps `SupplementaryGroups=systemd-journal`, so it can read the whole journal.
 
-Both were true before #542 too.
+Both were true before #542 too. The planned follow-up for the first: drop `EnvironmentFile=` from the templates.
+Python already loads the `.env` itself with `load_dotenv`, so systemd (root) need not read it at all.
 
 ## Scheduled reviews (unattended Claude Code, DEV box)
 

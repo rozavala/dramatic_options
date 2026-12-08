@@ -9,14 +9,17 @@
 # unit with User=root that systemctl then starts. With this helper the deploy user can only:
 #
 #   install <unit>                      write /etc/systemd/system/<unit> from stdin, atomically, and only if the
-#                                       content passes the unit gate below (runs as the caller, never as root)
+#                                       content passes the unit gate below (runs as the caller, never as root;
+#                                       `--live` only under the operator's root-owned arming marker, #541)
 #   daemon-reload
 #   enable|disable [--now] <unit>...
 #   start|stop|restart <unit>...
 #   is-active [--quiet] <unit>...
-#   show [--property=A,B] [--value] [--timestamp=unix|utc] <unit>...
 #   list-timers dramatic-options-* --no-pager
+#   check <verb> <unit>...              validate the names exactly as <verb> would, and run nothing (deploy.sh asks
+#                                       this first, so a helper older than the tree fails the deploy before it moves)
 #
+# The retired dramatic-options-dashboard.service is accepted by stop and disable only.
 # <unit> must match ^dramatic-options-[a-z0-9@-]+\.(service|timer)$ AND be in the allowlist below. Everything else
 # is refused, with the reason on stderr and exit 2. No eval; `--` before every unit argument; PATH set here; the
 # caller's environment is not read, except SUDO_USER, which sudo itself sets to the invoking user.
@@ -37,6 +40,19 @@ SYSTEMD_DIR="/etc/systemd/system"
 SYSTEMCTL="/usr/bin/systemctl"
 SYSTEMD_ANALYZE="/usr/bin/systemd-analyze"
 MAX_UNIT_BYTES=65536
+# #541's arming marker (the same rules as scripts/live_arming.sh, re-implemented here, root-side): an ExecStart with
+# `--live` is installed only while it is valid and names the unit's DRAMATIC_ENV, which must be PROD.
+LIVE_MARKER="/etc/dramatic-options/live-armed"
+LIVE_MARKER_OWNER_UID=0
+LIVE_ARMABLE_ENV="PROD"
+
+TMP_UNIT=""
+VERIFY_DIR=""
+cleanup() {
+    if [ -n "$TMP_UNIT" ]; then rm -f -- "$TMP_UNIT"; fi
+    if [ -n "$VERIFY_DIR" ]; then rm -rf -- "$VERIFY_DIR"; fi
+}
+trap cleanup EXIT
 
 # Installable: exactly the files in scripts/systemd/.
 INSTALL_UNITS=(
@@ -60,7 +76,6 @@ RETIRED_UNITS=(
 
 NAME_RE='^dramatic-options-[a-z0-9@-]+\.(service|timer)$'
 USER_RE='^[a-z_][a-z0-9_-]*$'
-PROP_RE='^[A-Za-z]+(,[A-Za-z]+)*$'
 # Value rules for the unit gate (in variables: no shell quoting surprises inside [[ =~ ]]). LC_ALL=C above makes the
 # ranges byte ranges.
 ASCII_RE='^[ -~]*$'                                 # a directive line: printable ASCII only
@@ -83,7 +98,7 @@ in_list() {   # in_list <needle> <item>...
     return 1
 }
 
-check_name() {   # check_name <unit> <install|control>
+check_name() {   # check_name <unit> <verb>: installable units for every verb; the retired ones for stop/disable only
     local u=$1
     case "$u" in
         */*|*..*) refuse "unit name with a path separator or '..': '$u'" ;;
@@ -92,8 +107,11 @@ check_name() {   # check_name <unit> <install|control>
     if in_list "$u" "${INSTALL_UNITS[@]}"; then
         return 0
     fi
-    if [ "$2" = control ] && in_list "$u" "${RETIRED_UNITS[@]}"; then
-        return 0
+    if in_list "$u" "${RETIRED_UNITS[@]}"; then
+        case "$2" in
+            stop|disable) return 0 ;;
+            *) refuse "the retired unit '$u' accepts stop and disable only, not $2" ;;
+        esac
     fi
     refuse "unit not in the allowlist: '$u'"
 }
@@ -150,14 +168,18 @@ repo_ok() {   # repo_ok <WorkingDirectory> <caller home>: a real directory insid
 check_unit_content() {   # check_unit_content <file> <unit name> <caller user> <caller group> <caller home>
     local file=$1 name=$2 user=$3 group=$4 home=$5
     local kind=${name##*.} base=${name%.*} section="" line key value desc tok e f lineno=0 directives=0
-    local n_user=0 n_group=0 n_type=0 n_wd=0 n_unit=0 repo=""
+    local n_user=0 n_group=0 n_type=0 n_wd=0 n_unit=0 repo="" denv="" n_denv=0 problem
     local -a execs=() envfiles=() toks=()
     [ -s "$file" ] || refuse "$name: empty unit"
     # NUL first: bash's read drops it silently, while systemd ends a line at it (the #574 review's C2).
     [ "$(tr -d '\000' < "$file" | wc -c)" = "$(wc -c < "$file")" ] || refuse "$name: NUL byte in the unit"
-    if grep -q $'[\x01-\x09\x0b-\x1f\x7f]' "$file"; then
-        refuse "$name: control byte (tab, CR, ...) in the unit"
-    fi
+    local rc=0
+    grep -q $'[\x01-\x09\x0b-\x1f\x7f]' "$file" || rc=$?
+    case "$rc" in
+        0) refuse "$name: control byte (tab, CR, ...) in the unit" ;;
+        1) ;;
+        *) refuse "$name: could not scan the unit for control bytes (grep exit $rc)" ;;
+    esac
     while IFS= read -r line || [ -n "$line" ]; do
         lineno=$((lineno + 1))
         case "$line" in *\\) refuse "$name:$lineno: line continuation" ;; esac
@@ -227,7 +249,10 @@ check_unit_content() {   # check_unit_content <file> <unit name> <caller user> <
                 envfiles+=("$value") ;;
             Service:Environment)
                 case "$value" in
-                    PYTHONUNBUFFERED=1|DRAMATIC_SKIP_DOTENV=1|DRAMATIC_ENV=DEV|DRAMATIC_ENV=PROD) ;;
+                    PYTHONUNBUFFERED=1|DRAMATIC_SKIP_DOTENV=1) ;;
+                    DRAMATIC_ENV=DEV|DRAMATIC_ENV=PROD)
+                        denv=${value#DRAMATIC_ENV=}
+                        n_denv=$((n_denv + 1)) ;;
                     *) refuse "$name:$lineno: Environment=$value" ;;
                 esac ;;
             Service:ExecStart)
@@ -265,10 +290,51 @@ check_unit_content() {   # check_unit_content <file> <unit name> <caller user> <
             "$repo/"*) exec_shape_ok "$name" "${e#"$repo/"}" || refuse "$name: ExecStart=$e is not this unit's command" ;;
             *) refuse "$name: ExecStart=$e is not under WorkingDirectory=$repo" ;;
         esac
+        case "$e" in
+            *" --live")
+                # The third live key (#541): only the operator, as root, can arm a box. The marker must be valid and
+                # name this unit's one DRAMATIC_ENV, which must be PROD.
+                [ "$n_denv" -eq 1 ] || refuse "$name: --live needs exactly one Environment=DRAMATIC_ENV="
+                [ "$denv" = "$LIVE_ARMABLE_ENV" ] \
+                    || refuse "$name: --live on DRAMATIC_ENV=$denv: only $LIVE_ARMABLE_ENV can be armed"
+                problem=$(marker_problem "$denv")
+                [ -z "$problem" ] || refuse "$name: --live refused by the arming marker check: $problem"
+                ;;
+        esac
     done
     for f in ${envfiles[@]+"${envfiles[@]}"}; do
         [ "$f" = "$repo/.env" ] || [ "$f" = "-$repo/.env" ] || refuse "$name: EnvironmentFile=$f (must be $repo/.env)"
     done
+}
+
+# Why the arming marker does not arm <env> ("" when it does). The rules of #541's scripts/live_arming.sh: a regular
+# file (not a symlink), readable, in a directory that is not a symlink; both owned by LIVE_MARKER_OWNER_UID and not
+# group- or other-writable; exactly one line (trailing whitespace allowed) equal to <env>, no further non-empty line.
+marker_problem() {   # marker_problem <env>
+    local env=$1 dir target st owner mode first rest
+    if [ -L "$LIVE_MARKER" ]; then echo "the marker $LIVE_MARKER is a symlink"; return; fi
+    if [ ! -e "$LIVE_MARKER" ]; then echo "no arming marker at $LIVE_MARKER"; return; fi
+    if [ ! -f "$LIVE_MARKER" ]; then echo "the marker $LIVE_MARKER is not a regular file"; return; fi
+    if [ ! -r "$LIVE_MARKER" ]; then echo "the marker $LIVE_MARKER is unreadable"; return; fi
+    dir=$(dirname -- "$LIVE_MARKER")
+    if [ -L "$dir" ]; then echo "the marker's directory $dir is a symlink"; return; fi
+    for target in "$dir" "$LIVE_MARKER"; do
+        st=$(stat -c '%u %a' -- "$target" 2>/dev/null) || { echo "$target could not be stat'ed"; return; }
+        owner=${st% *}
+        mode=${st#* }
+        if [ "$owner" != "$LIVE_MARKER_OWNER_UID" ]; then
+            echo "$target is owned by uid $owner, not uid $LIVE_MARKER_OWNER_UID"; return
+        fi
+        case "$mode" in *[!0-7]*|"") echo "$target has an unreadable mode '$mode'"; return ;; esac
+        if (( 8#$mode & 8#022 )); then echo "$target is group- or other-writable (mode $mode)"; return; fi
+    done
+    first=$(head -n 1 -- "$LIVE_MARKER" 2>/dev/null) || { echo "the marker $LIVE_MARKER could not be read"; return; }
+    first=${first%"${first##*[![:space:]]}"}
+    rest=$(tail -n +2 -- "$LIVE_MARKER" 2>/dev/null | tr -d '[:space:]') \
+        || { echo "the marker $LIVE_MARKER could not be read"; return; }
+    if [ -z "$first" ] || [ -n "$rest" ]; then echo "the marker $LIVE_MARKER is not exactly one line naming an env"; return; fi
+    if [ "$first" != "$env" ]; then echo "the marker $LIVE_MARKER does not name '$env'"; return; fi
+    echo ""
 }
 
 caller_identity() {   # sets CALLER_USER / CALLER_GROUP / CALLER_HOME from SUDO_USER (set by sudo itself, not by the caller)
@@ -287,12 +353,12 @@ caller_identity() {   # sets CALLER_USER / CALLER_GROUP / CALLER_HOME from SUDO_
 # After the gate has passed (never instead of it): systemd's own parser over the unit, for the deploy log only.
 advisory_verify() {   # advisory_verify <file> <unit name>
     [ -x "$SYSTEMD_ANALYZE" ] || return 0
-    local vdir
-    vdir=$(mktemp -d /tmp/dramatic-options-deployctl.XXXXXXXX) || return 0
-    if cp -- "$1" "$vdir/$2" && ! timeout 30 "$SYSTEMD_ANALYZE" verify -- "$vdir/$2" 1>&2; then
+    VERIFY_DIR=$(mktemp -d /tmp/dramatic-options-deployctl.XXXXXXXX) || return 0
+    if cp -- "$1" "$VERIFY_DIR/$2" && ! timeout 30 "$SYSTEMD_ANALYZE" verify -- "$VERIFY_DIR/$2" 1>&2; then
         echo "dramatic-options-deployctl: advisory: systemd-analyze verify reported problems in $2 (not blocking)" >&2
     fi
-    rm -rf -- "$vdir"
+    rm -rf -- "$VERIFY_DIR"
+    VERIFY_DIR=""
 }
 
 do_install() {
@@ -301,8 +367,7 @@ do_install() {
     check_name "$name" install
     caller_identity
     tmp=$(mktemp "$SYSTEMD_DIR/.deployctl.XXXXXXXX")
-    # shellcheck disable=SC2064  # expand $tmp now: the trap must remove THIS file
-    trap "rm -f -- '$tmp'" EXIT
+    TMP_UNIT=$tmp                                   # removed by the EXIT trap unless the rename below lands it
     head -c $((MAX_UNIT_BYTES + 1)) > "$tmp"
     size=$(stat -c %s -- "$tmp")
     [ "$size" -le "$MAX_UNIT_BYTES" ] || refuse "$name: unit larger than $MAX_UNIT_BYTES bytes"
@@ -311,13 +376,32 @@ do_install() {
     chmod 0644 -- "$tmp"
     # rename(2) in the same directory: atomic, and it replaces a symlink at the destination instead of following it.
     mv -f -T -- "$tmp" "$SYSTEMD_DIR/$name"
-    trap - EXIT
+    TMP_UNIT=""
 }
 
 # --- main ---------------------------------------------------------------------------------------------------------
-[ "$#" -ge 1 ] || refuse "no verb (install | daemon-reload | enable | disable | start | stop | restart | is-active | show | list-timers)"
+[ "$#" -ge 1 ] || refuse "no verb (install | daemon-reload | enable | disable | start | stop | restart | is-active | list-timers | check)"
 VERB=$1
 shift
+CHECK_ONLY=0
+if [ "$VERB" = check ]; then
+    # check <verb> <unit>...: the same name and option validation <verb> does, then exit 0 without running anything.
+    [ "$#" -ge 2 ] || refuse "check takes a verb and at least one unit"
+    case "$1" in
+        install|enable|disable|start|stop|restart|is-active) ;;
+        *) refuse "check: '$1' is not a verb that takes units" ;;
+    esac
+    VERB=$1
+    shift
+    CHECK_ONLY=1
+    if [ "$VERB" = install ]; then
+        for arg in "$@"; do
+            case "$arg" in -*) refuse "check install: option '$arg'" ;; esac
+            check_name "$arg" install
+        done
+        exit 0
+    fi
+fi
 
 case "$VERB" in
     install)
@@ -330,7 +414,7 @@ case "$VERB" in
         [ "$#" -eq 2 ] && [ "$1" = 'dramatic-options-*' ] && [ "$2" = --no-pager ] \
             || refuse "list-timers takes exactly: 'dramatic-options-*' --no-pager"
         exec "$SYSTEMCTL" list-timers --no-pager -- 'dramatic-options-*' ;;
-    enable|disable|start|stop|restart|is-active|show) ;;
+    enable|disable|start|stop|restart|is-active) ;;
     *)
         refuse "unknown verb '$VERB'" ;;
 esac
@@ -339,19 +423,17 @@ OPTS=()
 UNITS=()
 for arg in "$@"; do
     case "$VERB:$arg" in
-        enable:--now|disable:--now|is-active:--quiet|show:--value|show:--timestamp=unix|show:--timestamp=utc)
+        enable:--now|disable:--now|is-active:--quiet)
             in_list "$arg" ${OPTS[@]+"${OPTS[@]}"} && refuse "option given twice: $arg"
-            OPTS+=("$arg") ;;
-        show:--property=*)
-            [[ "${arg#--property=}" =~ $PROP_RE ]] || refuse "bad property list: '$arg'"
             OPTS+=("$arg") ;;
         *:-*)
             refuse "option '$arg' not allowed for $VERB" ;;
         *)
-            check_name "$arg" control
+            check_name "$arg" "$VERB"
             UNITS+=("$arg") ;;
     esac
 done
 [ "${#UNITS[@]}" -ge 1 ] || refuse "$VERB needs at least one unit"
+[ "$CHECK_ONLY" = 0 ] || exit 0
 
 exec "$SYSTEMCTL" "$VERB" ${OPTS[@]+"${OPTS[@]}"} -- "${UNITS[@]}"
