@@ -166,16 +166,28 @@ would separate the arming *acts* but not the *privilege*.
 (`install <unit>` from stdin, `daemon-reload`, `enable|disable [--now]`, `start|stop|restart`,
 `is-active [--quiet]`, `show`, `list-timers dramatic-options-* --no-pager`). It accepts only units in its allowlist,
 which mirrors `scripts/systemd/` plus the retired `dramatic-options-dashboard.service` (stop/disable only). It
-installs a unit only if `User=`/`Group=` are the calling user's own and no `Exec` line has the `+`/`!`
-full-privilege prefix. Any directive outside the closed set the templates use is refused. Every refusal goes to
-stderr with exit 2.
+installs a unit only if it passes a **positive allowlist** (#574 review: a deny-list over systemd's unit grammar
+leaked):
+- No NUL, tab, CR or other control byte, and no line ending in `\`. Comment lines may carry UTF-8 prose.
+- Every other line is printable ASCII with no `\` and no `;`, and is a section header or `Key=value`.
+- `%` specifiers appear only in the three exact forms the templates use.
+- Every directive's value must match its rule. Most rules are exact values: `Environment=` only the template keys,
+  `EnvironmentFile=` only `<repo>/.env`, a timer's `Unit=` only its own service.
+- Every `ExecStart=` must be one of the exact command lines that unit's template renders to (L1/L2 may add
+  `--live`), under the unit's `WorkingDirectory=`. That directory must be a real directory inside the deploy user's
+  home, also once symlinks are resolved.
+- `User=`, `Group=`, `Type=` and `WorkingDirectory=` appear exactly once, and `User=`/`Group=` are the caller's own.
+
+When `systemd-analyze` is present, it re-checks a unit that has passed. It is advisory: it never blocks or overrides
+the gate. Every refusal goes to stderr with exit 2.
 
 `deploy.sh` uses the helper **when `/usr/local/sbin/dramatic-options-deployctl` exists**. Until then it runs
 exactly the pre-#542 commands, so merging this changes nothing on either box. A unit the helper refuses fails the
 deploy at the end, like any stale unit. The deploy prints a WARNING when the installed helper differs from the
 checkout's copy.
 
-> **A new unit file or a new directive in a template needs a helper reinstall** (step 2 below, on each box)
+> **A new unit file, a new directive, or a changed `ExecStart=`/`Environment=` value in a template needs a helper
+> reinstall** (step 2 below, on each box)
 > **before** the deploy that ships it. Otherwise that deploy fails loudly with the helper's refusal.
 > `tests/test_deployctl.py` fails CI when the allowlist and `scripts/systemd/` drift apart.
 

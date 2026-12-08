@@ -35,6 +35,7 @@ umask 022
 
 SYSTEMD_DIR="/etc/systemd/system"
 SYSTEMCTL="/usr/bin/systemctl"
+SYSTEMD_ANALYZE="/usr/bin/systemd-analyze"
 MAX_UNIT_BYTES=65536
 
 # Installable: exactly the files in scripts/systemd/.
@@ -58,16 +59,15 @@ RETIRED_UNITS=(
 )
 
 NAME_RE='^dramatic-options-[a-z0-9@-]+\.(service|timer)$'
-# Value rules for the unit gate (in variables: no shell quoting surprises inside [[ =~ ]]).
-AFTER_RE='^[A-Za-z0-9@%._:-]+( [A-Za-z0-9@%._:-]+)*$'
-NUM_RE='^[0-9]+$'
-PATH_RE='^/[A-Za-z0-9_./-]+$'
-ENVFILE_RE='^-?/[A-Za-z0-9_./-]+/\.env$'
-ENV_RE='^[A-Za-z_][A-Za-z0-9_]*=[A-Za-z0-9_./:@%-]*$'
-EXEC_RE='^[-@:|]*/'
-CALENDAR_RE='^[A-Za-z0-9 .:/,*_-]+$'
 USER_RE='^[a-z_][a-z0-9_-]*$'
 PROP_RE='^[A-Za-z]+(,[A-Za-z]+)*$'
+# Value rules for the unit gate (in variables: no shell quoting surprises inside [[ =~ ]]). LC_ALL=C above makes the
+# ranges byte ranges.
+ASCII_RE='^[ -~]*$'                                 # a directive line: printable ASCII only
+DESC_RE='^[A-Za-z0-9 ,.:()+#~/_-]+$'
+NUM_RE='^[0-9]+$'
+CALENDAR_RE='^[A-Za-z0-9 .:/,*_-]+$'
+DIR_RE='^(/[A-Za-z0-9_.-]+)+$'                     # absolute, no empty component (dir_ok also refuses . and ..)
 
 refuse() {
     echo "dramatic-options-deployctl: REFUSED: $*" >&2
@@ -99,103 +99,179 @@ check_name() {   # check_name <unit> <install|control>
 }
 
 # --- The unit gate -----------------------------------------------------------------------------------------------
-# A closed set of sections and directives (exactly what scripts/systemd/ uses), each with a value rule. The point is
-# that nothing installed here runs as anyone but the invoking user: User= and Group= must be present and be the
-# caller's own, no Exec line may carry the '+'/'!' full-privilege prefixes, no capability/namespace/mount directive
-# is accepted at all, and a unit may only pull in (Wants/OnFailure/timer Unit=) our own units.
-unit_refs_ok() {   # unit_refs_ok <value> — Wants= / OnFailure=: network-online.target or our own units
-    local tok
-    local -a toks=()
-    read -r -a toks <<< "$1"
-    [ "${#toks[@]}" -ge 1 ] || return 1
-    for tok in "${toks[@]}"; do
-        case "$tok" in
-            network-online.target) ;;
-            dramatic-options-notify@%n.service) ;;
-            *) in_list "$tok" "${INSTALL_UNITS[@]}" || return 1 ;;
-        esac
-    done
-    return 0
+# A POSITIVE allowlist (the #574 review showed a deny-list over systemd's grammar leaks: a second command after a lone
+# ';' carries its own '+' prefix, and bash's read drops a NUL that systemd treats as a line end). Each check below is
+# made on bytes that bash and systemd split into the SAME lines:
+#   - the file has no NUL, no control byte (tab, CR, ... ; systemd also ends a line at CR and NUL), and no line ends
+#     in '\' (continuation);
+#   - a comment line ('#'/';' first) may carry UTF-8 prose (the templates' comments do) and nothing else is read from it;
+#   - every other line is printable ASCII, has no '\' (escapes) and no ';' (command separator), and is either one of
+#     the four section headers or Key=value with NO whitespace around '=';
+#   - '%' (specifiers) appears only in the three exact forms the templates use (OnFailure=, notify@'s Description and
+#     ExecStart);
+#   - every directive's VALUE must match its rule, most of them an exact value, and every ExecStart must be one of the
+#     exact command lines this unit's template renders to (L1/L2 optionally with #541's ' --live'), rooted at the
+#     unit's WorkingDirectory, which must be a real directory inside the caller's home;
+#   - User=, Group=, Type= and WorkingDirectory= appear exactly once in a .service; User=/Group= are the caller's own.
+# The templates change rarely; a template change that this gate refuses fails CI (tests/test_deployctl.py renders
+# every template for DEV and PROD, armed and not) and, until the operator reinstalls the helper, fails the deploy.
+
+exec_shape_ok() {   # exec_shape_ok <unit> <ExecStart value with the leading "<repo>/" removed>
+    case "$1|$2" in
+        "dramatic-options-l0.service|venv/bin/python -u -m orchestrator --discover") ;;
+        "dramatic-options-l1.service|venv/bin/python -u -m orchestrator") ;;
+        "dramatic-options-l1.service|venv/bin/python -u -m orchestrator --live") ;;
+        "dramatic-options-l2.service|venv/bin/python -u -m orchestrator --monitor") ;;
+        "dramatic-options-l2.service|venv/bin/python -u -m orchestrator --monitor --live") ;;
+        "dramatic-options-post-l1.service|venv/bin/python -u -m orchestrator --post-l1") ;;
+        "dramatic-options-reach.service|venv/bin/python -u scripts/digest_weekly.py") ;;
+        "dramatic-options-reach.service|venv/bin/python -u scripts/survivor_cards_run.py --draft") ;;
+        "dramatic-options-notify@.service|venv/bin/python -u notify.py --systemd-failure %i") ;;
+        "dramatic-options-web.service|scripts/dashboard_web_run.sh") ;;
+        *) return 1 ;;
+    esac
 }
 
-check_unit_content() {   # check_unit_content <file> <unit name> <caller user> <caller group>
-    local file=$1 name=$2 user=$3 group=$4
-    local kind=${name##*.} section="" line key value lineno=0 saw_user=0 saw_group=0 saw_service=0
+dir_ok() {   # dir_ok <path>: absolute, plain characters, no empty, '.' or '..' component
+    [[ "$1" =~ $DIR_RE ]] || return 1
+    case "$1/" in */./*|*/../*) return 1 ;; esac
+}
+
+repo_ok() {   # repo_ok <WorkingDirectory> <caller home>: a real directory inside the caller's home, also once resolved
+    local repo=$1 home=$2 real realhome
+    dir_ok "$repo" || return 1
+    case "$repo/" in "$home"/*) ;; *) return 1 ;; esac
+    [ -d "$repo" ] || return 1
+    real=$(realpath -e -- "$repo") || return 1
+    realhome=$(realpath -e -- "$home") || return 1
+    case "$real/" in "$realhome"/*) ;; *) return 1 ;; esac
+}
+
+check_unit_content() {   # check_unit_content <file> <unit name> <caller user> <caller group> <caller home>
+    local file=$1 name=$2 user=$3 group=$4 home=$5
+    local kind=${name##*.} base=${name%.*} section="" line key value desc tok e f lineno=0 directives=0
+    local n_user=0 n_group=0 n_type=0 n_wd=0 n_unit=0 repo=""
+    local -a execs=() envfiles=() toks=()
     [ -s "$file" ] || refuse "$name: empty unit"
-    if LC_ALL=C grep -q $'[\x01-\x08\x0b-\x1f\x7f\r]' "$file"; then
-        refuse "$name: control characters in the unit"
+    # NUL first: bash's read drops it silently, while systemd ends a line at it (the #574 review's C2).
+    [ "$(tr -d '\000' < "$file" | wc -c)" = "$(wc -c < "$file")" ] || refuse "$name: NUL byte in the unit"
+    if grep -q $'[\x01-\x09\x0b-\x1f\x7f]' "$file"; then
+        refuse "$name: control byte (tab, CR, ...) in the unit"
     fi
     while IFS= read -r line || [ -n "$line" ]; do
         lineno=$((lineno + 1))
+        case "$line" in *\\) refuse "$name:$lineno: line continuation" ;; esac
+        case "$line" in ""|"#"*|";"*) continue ;; esac
+        [[ "$line" =~ $ASCII_RE ]] || refuse "$name:$lineno: non-ASCII byte outside a comment"
         case "$line" in
-            ""|"#"*|";"*) continue ;;
-            *\\) refuse "$name:$lineno: line continuation" ;;
-            "["*"]")
+            *\\*) refuse "$name:$lineno: '\\' outside a comment" ;;
+            *";"*) refuse "$name:$lineno: ';' outside a comment" ;;
+        esac
+        case "$line" in
+            "[Unit]"|"[Service]"|"[Timer]"|"[Install]")
                 section=${line#[}
                 section=${section%]}
                 case "$kind:$section" in
                     service:Unit|service:Service|service:Install|timer:Unit|timer:Timer|timer:Install) ;;
                     *) refuse "$name:$lineno: section [$section] not allowed in a .$kind" ;;
                 esac
-                [ "$section" = Service ] && saw_service=1
                 continue ;;
             [A-Za-z]*=*) ;;
-            *) refuse "$name:$lineno: not a comment, a section or Key=value" ;;
+            *) refuse "$name:$lineno: not a comment, a section header or Key=value" ;;
         esac
         [ -n "$section" ] || refuse "$name:$lineno: directive before any section"
         key=${line%%=*}
         value=${line#*=}
+        case "$key" in
+            OnFailure|Description|ExecStart) ;;   # their rules below allow '%' only in exact forms
+            *) case "$value" in *%*) refuse "$name:$lineno: '%' specifier in $key=" ;; esac ;;
+        esac
+        directives=$((directives + 1))
         case "$section:$key" in
             Unit:Description)
-                ;;
+                desc=$value
+                [ "$name" = dramatic-options-notify@.service ] && desc=${value% %i}
+                [[ "$desc" =~ $DESC_RE ]] || refuse "$name:$lineno: Description=$value" ;;
             Unit:After)
-                [[ "$value" =~ $AFTER_RE ]] || refuse "$name:$lineno: After=$value" ;;
-            Unit:Wants|Unit:OnFailure)
-                unit_refs_ok "$value" || refuse "$name:$lineno: $key= may only name our own units: $value" ;;
+                read -r -a toks <<< "$value"
+                [ "${#toks[@]}" -ge 1 ] || refuse "$name:$lineno: empty After="
+                for tok in "${toks[@]}"; do
+                    case "$tok" in
+                        network-online.target|tailscaled.service) ;;
+                        *) in_list "$tok" "${INSTALL_UNITS[@]}" || refuse "$name:$lineno: After=$tok" ;;
+                    esac
+                done ;;
+            Unit:Wants)
+                [ "$value" = network-online.target ] || refuse "$name:$lineno: Wants=$value" ;;
+            Unit:OnFailure)
+                [ "$kind" = service ] && [ "$name" != dramatic-options-notify@.service ] \
+                    && [ "$value" = "dramatic-options-notify@%n.service" ] || refuse "$name:$lineno: OnFailure=$value" ;;
             Unit:StartLimitIntervalSec|Unit:StartLimitBurst|Service:TimeoutStartSec|Service:RestartSec)
                 [[ "$value" =~ $NUM_RE ]] || refuse "$name:$lineno: $key=$value" ;;
             Service:Type)
-                case "$value" in oneshot|simple) ;; *) refuse "$name:$lineno: Type=$value" ;; esac ;;
+                case "$value" in oneshot|simple) ;; *) refuse "$name:$lineno: Type=$value" ;; esac
+                n_type=$((n_type + 1)) ;;
             Service:User)
                 [ "$value" = "$user" ] || refuse "$name:$lineno: User=$value (must be the caller, $user)"
-                saw_user=1 ;;
+                n_user=$((n_user + 1)) ;;
             Service:Group)
                 [ "$value" = "$group" ] || refuse "$name:$lineno: Group=$value (must be the caller's group, $group)"
-                saw_group=1 ;;
+                n_group=$((n_group + 1)) ;;
             Service:SupplementaryGroups)
-                [ "$value" = systemd-journal ] || refuse "$name:$lineno: SupplementaryGroups=$value" ;;
+                [ "$name" = dramatic-options-notify@.service ] && [ "$value" = systemd-journal ] \
+                    || refuse "$name:$lineno: SupplementaryGroups=$value" ;;
             Service:WorkingDirectory)
-                [[ "$value" =~ $PATH_RE ]] || refuse "$name:$lineno: WorkingDirectory=$value" ;;
+                repo=$value
+                n_wd=$((n_wd + 1)) ;;
             Service:EnvironmentFile)
-                [[ "$value" =~ $ENVFILE_RE ]] || refuse "$name:$lineno: EnvironmentFile=$value" ;;
+                envfiles+=("$value") ;;
             Service:Environment)
-                [[ "$value" =~ $ENV_RE ]] \
-                    || refuse "$name:$lineno: Environment=$value" ;;
+                case "$value" in
+                    PYTHONUNBUFFERED=1|DRAMATIC_SKIP_DOTENV=1|DRAMATIC_ENV=DEV|DRAMATIC_ENV=PROD) ;;
+                    *) refuse "$name:$lineno: Environment=$value" ;;
+                esac ;;
             Service:ExecStart)
-                # '+' and '!' (and '!!') run the command with full privileges, ignoring User=.
-                [[ "$value" =~ $EXEC_RE ]] || refuse "$name:$lineno: ExecStart must be an absolute path with no '+'/'!' prefix: $value" ;;
+                execs+=("$value") ;;
             Service:Restart)
-                case "$value" in no|on-failure) ;; *) refuse "$name:$lineno: Restart=$value" ;; esac ;;
+                [ "$value" = on-failure ] || refuse "$name:$lineno: Restart=$value" ;;
             Timer:OnCalendar)
                 [[ "$value" =~ $CALENDAR_RE ]] || refuse "$name:$lineno: OnCalendar=$value" ;;
             Timer:Persistent)
                 case "$value" in true|false) ;; *) refuse "$name:$lineno: Persistent=$value" ;; esac ;;
             Timer:Unit)
-                in_list "$value" "${INSTALL_UNITS[@]}" || refuse "$name:$lineno: Unit=$value is not our unit" ;;
+                [ "$value" = "$base.service" ] || refuse "$name:$lineno: Unit=$value (must be $base.service)"
+                n_unit=$((n_unit + 1)) ;;
             Install:WantedBy)
-                case "$value" in timers.target|multi-user.target) ;; *) refuse "$name:$lineno: WantedBy=$value" ;; esac ;;
+                case "$kind:$value" in
+                    timer:timers.target|service:multi-user.target) ;;
+                    *) refuse "$name:$lineno: WantedBy=$value" ;;
+                esac ;;
             *)
                 refuse "$name:$lineno: directive $key= not allowed in [$section]" ;;
         esac
     done < "$file"
-    if [ "$kind" = service ]; then
-        # No User= means root: a .service must name the caller explicitly.
-        [ "$saw_service" = 1 ] && [ "$saw_user" = 1 ] && [ "$saw_group" = 1 ] \
-            || refuse "$name: a .service must have a [Service] section with User= and Group="
+    [ "$directives" -ge 1 ] || refuse "$name: no directives"
+    if [ "$kind" = timer ]; then
+        [ "$n_unit" -eq 1 ] || refuse "$name: a .timer needs exactly one Unit="
+        return 0
     fi
+    # No User= means root: a .service names the caller exactly once, and runs only its template's commands.
+    [ "$n_user" -eq 1 ] && [ "$n_group" -eq 1 ] && [ "$n_type" -eq 1 ] && [ "$n_wd" -eq 1 ] \
+        || refuse "$name: a .service needs exactly one each of User=, Group=, Type= and WorkingDirectory="
+    repo_ok "$repo" "$home" || refuse "$name: WorkingDirectory=$repo is not a real directory inside $home"
+    [ "${#execs[@]}" -ge 1 ] || refuse "$name: no ExecStart="
+    for e in "${execs[@]}"; do
+        case "$e" in
+            "$repo/"*) exec_shape_ok "$name" "${e#"$repo/"}" || refuse "$name: ExecStart=$e is not this unit's command" ;;
+            *) refuse "$name: ExecStart=$e is not under WorkingDirectory=$repo" ;;
+        esac
+    done
+    for f in ${envfiles[@]+"${envfiles[@]}"}; do
+        [ "$f" = "$repo/.env" ] || [ "$f" = "-$repo/.env" ] || refuse "$name: EnvironmentFile=$f (must be $repo/.env)"
+    done
 }
 
-caller_identity() {   # sets CALLER_USER / CALLER_GROUP from SUDO_USER (set by sudo itself, not by the caller)
+caller_identity() {   # sets CALLER_USER / CALLER_GROUP / CALLER_HOME from SUDO_USER (set by sudo itself, not by the caller)
     CALLER_USER=${SUDO_USER:-}
     [ -n "$CALLER_USER" ] || refuse "install must be run through sudo by the deploy user (no SUDO_USER)"
     [[ "$CALLER_USER" =~ $USER_RE ]] || refuse "unexpected SUDO_USER '$CALLER_USER'"
@@ -204,6 +280,19 @@ caller_identity() {   # sets CALLER_USER / CALLER_GROUP from SUDO_USER (set by s
     [ "$uid" != 0 ] || refuse "install as root is not a deploy (SUDO_USER is root)"
     CALLER_GROUP=$(id -gn -- "$CALLER_USER" 2>/dev/null) || refuse "no primary group for '$CALLER_USER'"
     [ "$CALLER_GROUP" != root ] || refuse "the caller's primary group is root"
+    CALLER_HOME=$(getent passwd "$CALLER_USER" | cut -d: -f6) || refuse "no passwd entry for '$CALLER_USER'"
+    dir_ok "$CALLER_HOME" || refuse "unusable home directory '$CALLER_HOME' for '$CALLER_USER'"
+}
+
+# After the gate has passed (never instead of it): systemd's own parser over the unit, for the deploy log only.
+advisory_verify() {   # advisory_verify <file> <unit name>
+    [ -x "$SYSTEMD_ANALYZE" ] || return 0
+    local vdir
+    vdir=$(mktemp -d /tmp/dramatic-options-deployctl.XXXXXXXX) || return 0
+    if cp -- "$1" "$vdir/$2" && ! timeout 30 "$SYSTEMD_ANALYZE" verify -- "$vdir/$2" 1>&2; then
+        echo "dramatic-options-deployctl: advisory: systemd-analyze verify reported problems in $2 (not blocking)" >&2
+    fi
+    rm -rf -- "$vdir"
 }
 
 do_install() {
@@ -217,7 +306,8 @@ do_install() {
     head -c $((MAX_UNIT_BYTES + 1)) > "$tmp"
     size=$(stat -c %s -- "$tmp")
     [ "$size" -le "$MAX_UNIT_BYTES" ] || refuse "$name: unit larger than $MAX_UNIT_BYTES bytes"
-    check_unit_content "$tmp" "$name" "$CALLER_USER" "$CALLER_GROUP"
+    check_unit_content "$tmp" "$name" "$CALLER_USER" "$CALLER_GROUP" "$CALLER_HOME"
+    advisory_verify "$tmp" "$name"
     chmod 0644 -- "$tmp"
     # rename(2) in the same directory: atomic, and it replaces a symlink at the destination instead of following it.
     mv -f -T -- "$tmp" "$SYSTEMD_DIR/$name"

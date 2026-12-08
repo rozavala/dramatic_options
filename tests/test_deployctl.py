@@ -37,8 +37,27 @@ def _helper_array(name: str) -> list[str]:
     return [ln.strip() for ln in m.group(1).splitlines() if ln.strip() and not ln.strip().startswith("#")]
 
 
-def _sandbox_helper(root: Path, systemctl: Path | None = None) -> tuple[Path, Path, Path]:
-    """A copy of the real helper whose SYSTEMD_DIR / SYSTEMCTL point into ``root`` → (helper, dst, calls log)."""
+# The caller's home and checkout, as the helper sees them: the helper's home lookup is pointed here (a pytest temp dir,
+# so the tests do not depend on where CI puts its temp dirs), and every unit is rendered with REPO_ROOT inside it.
+_HOME: Path = Path("/nonexistent")
+
+
+@pytest.fixture(autouse=True, scope="module")
+def _fake_home(tmp_path_factory):
+    global _HOME
+    _HOME = tmp_path_factory.mktemp("home").resolve()
+    (_HOME / "dramatic_options").mkdir()
+    yield
+
+
+def _repo() -> Path:
+    return _HOME / "dramatic_options"
+
+
+def _sandbox_helper(root: Path, systemctl: Path | None = None, home: Path | None = None,
+                    analyze: Path | None = None) -> tuple[Path, Path, Path]:
+    """A copy of the real helper whose SYSTEMD_DIR / SYSTEMCTL point into ``root``, whose caller home is ``home``
+    (default: the module's fake home) and whose systemd-analyze is ``analyze`` (default: none) → (helper, dst, log)."""
     dst, bindir = root / "dst", root / "hbin"
     dst.mkdir(parents=True)
     bindir.mkdir(parents=True)
@@ -48,7 +67,11 @@ def _sandbox_helper(root: Path, systemctl: Path | None = None) -> tuple[Path, Pa
         systemctl.chmod(0o755)
     text = HELPER.read_text()
     for old, new in (('SYSTEMD_DIR="/etc/systemd/system"', f'SYSTEMD_DIR="{dst}"'),
-                     ('SYSTEMCTL="/usr/bin/systemctl"', f'SYSTEMCTL="{systemctl}"')):
+                     ('SYSTEMCTL="/usr/bin/systemctl"', f'SYSTEMCTL="{systemctl}"'),
+                     ('SYSTEMD_ANALYZE="/usr/bin/systemd-analyze"',
+                      f'SYSTEMD_ANALYZE="{analyze or root / "no-systemd-analyze"}"'),
+                     ('    CALLER_HOME=$(getent passwd "$CALLER_USER" | cut -d: -f6) || refuse',
+                      f'    CALLER_HOME="{home or _HOME}" || refuse')):
         assert text.count(old) == 1, old
         text = text.replace(old, new)
     helper = bindir / "dramatic-options-deployctl"
@@ -66,12 +89,18 @@ def _calls(log: Path) -> list[str]:
     return log.read_text().splitlines() if log.exists() else []
 
 
-def _render(name: str) -> str:
-    """The unit as deploy.sh's render_unit writes it on this box (REPO_ROOT=/srv/repo, the invoking user/group)."""
-    script = ('REPO_ROOT=/srv/repo\nENV_NAME=DEV\n' + _deploy_function("render_unit") +
+LIVE_UNITS = ("dramatic-options-l1.service", "dramatic-options-l2.service")
+
+
+def _render(name: str, env: str = "DEV", live: bool = False, repo: Path | None = None) -> str:
+    """The unit as deploy.sh's render_unit writes it (REPO_ROOT in the fake home, the invoking user/group). ``live``
+    appends ` --live` to the ExecStart of L1/L2, as #541's armed render does."""
+    script = (f'REPO_ROOT="{repo or _repo()}"\nENV_NAME={env}\n' + _deploy_function("render_unit") +
               f'render_unit "{SYSTEMD / name}"\n')
-    out = subprocess.run(["bash", "-c", script], capture_output=True, text=True, timeout=30, check=True)
-    return out.stdout
+    out = subprocess.run(["bash", "-c", script], capture_output=True, text=True, timeout=30, check=True).stdout
+    if live and name in LIVE_UNITS:
+        out = re.sub(r"^(ExecStart=.*)$", r"\1 --live", out, flags=re.M)
+    return out
 
 
 @pytest.fixture
@@ -101,10 +130,11 @@ def test_retired_units_are_not_installable_files():
 
 
 # ── install: every real template passes the gate and lands atomically ───────────────────────────────────────────────
+@pytest.mark.parametrize("env,live", [("DEV", False), ("PROD", False), ("PROD", True)])
 @pytest.mark.parametrize("name", sorted(p.name for p in SYSTEMD.iterdir() if p.is_file()))
-def test_every_rendered_template_installs(h, name):
+def test_every_rendered_template_installs(h, name, env, live):
     helper, dst, log = h
-    body = _render(name)
+    body = _render(name, env, live)
     r = _run(helper, "install", name, stdin=body)
     assert r.returncode == 0, r.stderr
     assert (dst / name).read_text() == body
@@ -156,14 +186,17 @@ L1_TIMER = "dramatic-options-l1.timer"
 
 
 def _mut(name: str, old: str | None, new: str) -> str:
+    """The rendered unit with ``old`` replaced by ``new`` (appended when ``old`` is None); @R@ is the repo root."""
     body = _render(name)
+    old = old and old.replace("@R@", str(_repo()))
+    new = new.replace("@R@", str(_repo()))
     if old is None:
         return body + new
     assert body.count(old) == 1, old
     return body.replace(old, new)
 
 
-_EXEC = "ExecStart=/srv/repo/venv/bin/python -u -m orchestrator\n"
+_EXEC = "ExecStart=@R@/venv/bin/python -u -m orchestrator\n"
 _GATE_REFUSALS = {
     "user root": (L1, f"User={ME}\n", "User=root\n"),
     "user other": (L1, f"User={ME}\n", "User=nobody\n"),
@@ -181,7 +214,7 @@ _GATE_REFUSALS = {
     "bind paths": (L1, None, "BindReadOnlyPaths=/tmp/x:/etc/sudoers\n"),
     "supplementary sudo": (L1, None, "SupplementaryGroups=sudo\n"),
     "permissions start only": (L1, None, "PermissionsStartOnly=true\n"),
-    "env file shadow": (L1, "EnvironmentFile=/srv/repo/.env\n", "EnvironmentFile=/etc/shadow\n"),
+    "env file shadow": (L1, "EnvironmentFile=@R@/.env\n", "EnvironmentFile=/etc/shadow\n"),
     "env with space": (L1, None, "Environment=A=b c\n"),
     "type forking": (L1, "Type=oneshot\n", "Type=forking\n"),
     "wants rescue": (L1, "Wants=network-online.target\n", "Wants=rescue.target\n"),
@@ -190,13 +223,76 @@ _GATE_REFUSALS = {
     "timer section in service": (L1, None, "[Timer]\nOnCalendar=daily\n"),
     "unknown section": (L1, None, "[X-Evil]\nFoo=bar\n"),
     # the continued line is valid on its own: only the continuation check refuses it
-    "line continuation": (L1, _EXEC, "ExecStart=/srv/repo/venv/bin/python \\\nEnvironment=A=b\n"),
+    "line continuation": (L1, _EXEC, "ExecStart=@R@/venv/bin/python \\\nEnvironment=PYTHONUNBUFFERED=1\n"),
     "carriage return": (L1, _EXEC, _EXEC.replace("\n", "\r\n")),
     "indented directive": (L1, _EXEC, "  " + _EXEC),
     "spaced key": (L1, f"User={ME}\n", f"User = {ME}\n"),
     "timer unit not ours": (L1_TIMER, "Unit=dramatic-options-l1.service\n", "Unit=sshd.service\n"),
     "timer wanted by default": (L1_TIMER, "WantedBy=timers.target\n", "WantedBy=default.target\n"),
     "service section in timer": (L1_TIMER, None, "[Service]\nUser=root\nExecStart=/bin/sh\n"),
+    # ── the #574 review's root bypasses, and the positive-allowlist rules that replace the deny-list ──
+    # C1: systemd splits an Exec value on a lone ';' and honours each command's own '+' prefix
+    "exec second command plus": (L1, _EXEC, "ExecStart=@R@/venv/bin/python -u -m orchestrator ; +/bin/sh -c id\n"),
+    "exec second command plain": (L1, _EXEC, "ExecStart=@R@/venv/bin/python -u -m orchestrator ; /bin/true\n"),
+    # C2: bash's read drops NUL, so 'Us<NUL>er=' read as User= while systemd saw no User= (root)
+    "nul in user key": (L1, f"User={ME}\n", f"Us\x00er={ME}\n"),
+    "nul smuggled directive": (L1, _EXEC, "ExecStart=@R@/venv/bin/python -u -m orchestrator\x00Bogus=1\n"),
+    "nul in a comment": (L1, None, "# a\x00User=root\n"),
+    "carriage return in a comment": (L1, None, "# a\rUser=root\n"),
+    "tab": (L1, "Type=oneshot\n", "Type=\toneshot\n"),
+    "tab in a comment": (L1, None, "#\tcomment\n"),
+    "non-ascii in a directive": (L1, "Type=oneshot\n", "Type=oneshot\u00a0\n"),
+    "specifier in exec": (L1, _EXEC, "ExecStart=@R@/venv/bin/python -u -m orchestrator %h\n"),
+    "specifier in user": (L1, f"User={ME}\n", "User=%u\n"),
+    "specifier in env": (L1, None, "Environment=DRAMATIC_ENV=%H\n"),
+    "specifier in description": (L1, None, "[Unit]\nDescription=x %h\n"),
+    "semicolon in description": (L1, None, "[Unit]\nDescription=a ; b\n"),
+    "backslash escape in exec": (L1, _EXEC, "ExecStart=@R@/venv/bin/python -u -m orchestrator \\x3b\n"),
+    "continuation in a comment": (L1, None, "# a comment that ends in a backslash \\\n"),
+    "unknown environment key": (L1, None, "Environment=LD_PRELOAD=@R@/evil.so\n"),
+    "environment env name": (L1, None, "Environment=DRAMATIC_ENV=LIVE\n"),
+    "exec elsewhere": (L1, _EXEC, "ExecStart=/bin/sh -c id\n"),
+    "exec other python script": (L1, _EXEC, "ExecStart=@R@/venv/bin/python -u evil.py\n"),
+    "exec other unit's shape": (L1, _EXEC, "ExecStart=@R@/scripts/dashboard_web_run.sh\n"),
+    "exec extra flag": (L1, _EXEC, "ExecStart=@R@/venv/bin/python -u -m orchestrator --discover\n"),
+    "exec live on l0": ("dramatic-options-l0.service", "ExecStart=@R@/venv/bin/python -u -m orchestrator --discover\n",
+                        "ExecStart=@R@/venv/bin/python -u -m orchestrator --discover --live\n"),
+    "exec repo dotdot": (L1, _EXEC, "ExecStart=@R@/../evil/venv/bin/python -u -m orchestrator\n"),
+    "exec repo differs from workdir": (L1, _EXEC, "ExecStart=@R@x/venv/bin/python -u -m orchestrator\n"),
+    "workdir outside home": (L1, "WorkingDirectory=@R@\n", "WorkingDirectory=/srv/repo\n"),
+    "workdir twice": (L1, None, "WorkingDirectory=@R@\n"),
+    "env file other path": (L1, "EnvironmentFile=@R@/.env\n", "EnvironmentFile=@R@/../.env\n"),
+    "user twice same": (L1, None, f"User={ME}\n"),
+    "group twice same": (L1, None, f"Group={MY_GROUP}\n"),
+    "supplementary groups outside notify": (L1, None, "SupplementaryGroups=systemd-journal\n"),
+    "timer unit another of ours": (L1_TIMER, "Unit=dramatic-options-l1.service\n", "Unit=dramatic-options-web.service\n"),
+    "timer calendar specifier": (L1_TIMER, None, "[Timer]\nOnCalendar=%H\n"),
+    "trailing space": (L1, f"User={ME}\n", f"User={ME} \n"),
+    "whitespace-only line": (L1, None, "   \n"),
+    "specifier in another unit's description": (L1, None, "[Unit]\nDescription=x %i\n"),
+    "after a foreign unit": (L1, "After=network-online.target\n", "After=network-online.target rescue.target\n"),
+    "restart always": ("dramatic-options-web.service", "Restart=on-failure\n", "Restart=always\n"),
+    "calendar odd byte": (L1_TIMER, None, "[Timer]\nOnCalendar=daily$x\n"),
+    "timer without unit": (L1_TIMER, "Unit=dramatic-options-l1.service\n", ""),
+    "no exec": (L1, _EXEC, ""),
+    "only comments": (L1, None, None),
+}
+# Where several layers would refuse a case, the reason pins the layer that must fire FIRST (the file-wide byte rules
+# run before any value rule, so a later loosened value rule cannot reopen them).
+_GATE_REASONS = {
+    "exec second command plus": "';' outside a comment",
+    "nul in user key": "NUL byte",
+    "nul smuggled directive": "NUL byte",
+    "carriage return": "control byte",
+    "tab": "control byte",
+    "line continuation": "line continuation",
+    "backslash escape in exec": "'\\' outside a comment",
+    "semicolon in description": "';' outside a comment",
+    "specifier in env": "'%' specifier",
+    "specifier in user": "'%' specifier",
+    "non-ascii in a directive": "non-ASCII",
+    "only comments": "no directives",
+    "no exec": "no ExecStart",
 }
 
 
@@ -204,8 +300,10 @@ _GATE_REFUSALS = {
 def test_the_unit_gate_refuses(h, case):
     helper, dst, log = h
     name, old, new = _GATE_REFUSALS[case]
-    r = _run(helper, "install", name, stdin=_mut(name, old, new))
+    body = "# nothing but\n# comments\n" if new is None else _mut(name, old, new)
+    r = _run(helper, "install", name, stdin=body)
     assert r.returncode == 2 and "REFUSED" in r.stderr, (r.returncode, r.stderr)
+    assert _GATE_REASONS.get(case, "REFUSED") in r.stderr, r.stderr
     assert list(dst.iterdir()) == [] and _calls(log) == []
 
 
@@ -217,6 +315,36 @@ def test_the_gate_refuses_an_empty_and_an_oversized_unit(h):
     r = _run(helper, "install", L1, stdin=big)
     assert r.returncode == 2 and "larger than" in r.stderr
     assert list(dst.iterdir()) == []
+
+
+def test_the_repo_root_must_resolve_inside_the_callers_home(h, tmp_path):
+    helper, dst, _ = h
+    outside = tmp_path / "outside-home"
+    outside.mkdir()
+    link = _HOME / "linked-out"
+    if not link.exists():
+        link.symlink_to(outside)
+    # a '..' that resolves back inside the home is refused too: the path systemd gets must be the plain one
+    for repo in (link, _HOME / "missing-checkout", _repo() / ".." / "dramatic_options", _HOME):
+        r = _run(helper, "install", L1, stdin=_render(L1, repo=repo))
+        ok = repo == _HOME
+        assert (r.returncode == 0) is ok, (repo, r.stderr)
+        if not ok:
+            assert "REFUSED" in r.stderr
+
+
+def test_systemd_analyze_is_advisory_only(tmp_path):
+    analyze = tmp_path / "analyze"
+    analyze.write_text('#!/bin/sh\necho "analyze: $*" >&2\nexit 1\n')
+    analyze.chmod(0o755)
+    helper, dst, _ = _sandbox_helper(tmp_path / "h", analyze=analyze)
+    body = _render(L1)
+    r = _run(helper, "install", L1, stdin=body)
+    assert r.returncode == 0 and "analyze: verify" in r.stderr and "advisory" in r.stderr, r.stderr
+    assert (dst / L1).read_text() == body
+    bad = body.replace(f"User={ME}", "User=root")
+    r = _run(helper, "install", "dramatic-options-l2.service", stdin=bad.replace("orchestrator\n", "orchestrator --monitor\n"))
+    assert r.returncode == 2 and "analyze:" not in r.stderr        # the gate decides first; analyze never overrides it
 
 
 @pytest.mark.parametrize("env", [{}, {"SUDO_USER": "root"}, {"SUDO_USER": "no-such-user-542"},
@@ -345,7 +473,7 @@ def run_deploy(tmp_path: Path, *, helper: bool, templates: dict[str, str] | None
     for name, body in _STUBS.items():
         (bindir / name).write_text("#!/bin/bash\n" + body)
         (bindir / name).chmod(0o755)
-    hpath, hdst, _ = _sandbox_helper(sandbox / "h", systemctl=bindir / "systemctl")
+    hpath, hdst, _ = _sandbox_helper(sandbox / "h", systemctl=bindir / "systemctl", home=sandbox)
     assert hdst == dst
     deployctl = hpath if helper else sandbox / "absent" / "dramatic-options-deployctl"
     text = DEPLOY.read_text()

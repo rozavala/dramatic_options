@@ -8,7 +8,7 @@
 # FORWARD_ENABLED + discovery.enabled gate whether the scan runs; an inert env / disabled
 # discovery / a tripped kill rule scans nothing and spends nothing (orchestrator.run_discover).
 [Unit]
-Description=Dramatic Options L0 weekly sentinel discovery scan (funnel → framer → sentinels)
+Description=Dramatic Options L0 weekly sentinel discovery scan (funnel, framer, sentinels)
 After=network-online.target
 Wants=network-online.target
 # Hard, non-zero exits (no creds, a TimeoutStartSec kill) page via Pushover. The framer's SOFT
