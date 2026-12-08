@@ -37,6 +37,10 @@ ENV_NAME="${ENV_NAME:-DEV}"                       # DEV | PROD
 SERVICE_PREFIX="dramatic-options"
 SYSTEMD_SRC="scripts/systemd"                      # unit templates (rendered at install time)
 SYSTEMD_DST="/etc/systemd/system"
+# #542: the root-owned helper one narrow sudo rule allows (DEPLOYMENT.md, "The deployctl helper"). Once the operator
+# has installed it, every privileged call below goes through it; while it is absent the deploy runs the pre-#542
+# commands unchanged. A fixed path, never read from the environment (sudo only allows this exact path anyway).
+DEPLOYCTL="/usr/local/sbin/dramatic-options-deployctl"
 # post-l1 (#456 §10.12 + #464 §10.13): measurement only, after the L1; each pass refuses quietly (exit 0) when off.
 TIMERS=("${SERVICE_PREFIX}-l0.timer" "${SERVICE_PREFIX}-l1.timer" "${SERVICE_PREFIX}-l2.timer" "${SERVICE_PREFIX}-reach.timer" "${SERVICE_PREFIX}-post-l1.timer")
 SERVICES=("${SERVICE_PREFIX}-l0.service" "${SERVICE_PREFIX}-l1.service" "${SERVICE_PREFIX}-l2.service" "${SERVICE_PREFIX}-reach.service" "${SERVICE_PREFIX}-post-l1.service")
@@ -101,6 +105,28 @@ echo "--- Deploy ($ENV_NAME): $CURR_COMMIT (rollback target: ${PREV_COMMIT:-none
 
 # --- Helpers ----------------------------------------------------------------
 
+# Every privileged systemctl call (#542): through the deployctl helper when it is installed, else exactly as before.
+priv_systemctl() {
+    if [ -x "$DEPLOYCTL" ]; then
+        sudo -n "$DEPLOYCTL" "$@"
+    else
+        sudo systemctl "$@"
+    fi
+}
+
+# Write one rendered unit file ($2) to $SYSTEMD_DST/$1 (#542): through the helper when it is installed (it checks the
+# name and the content and writes atomically), else the two pre-#542 sudo shapes. Classic sudo (PROD) allows the
+# wildcard rule `NOPASSWD: /usr/bin/cp /tmp/* /etc/systemd/system/*`; sudo-rs (DEV) refuses wildcards in arguments,
+# so it carries one exact `NOPASSWD: /usr/bin/tee /etc/systemd/system/<unit>` per unit.
+install_unit_file() {
+    if [ -x "$DEPLOYCTL" ]; then
+        sudo -n "$DEPLOYCTL" install "$1" < "$2"
+    else
+        sudo -n cp "$2" "$SYSTEMD_DST/$1" 2>/dev/null \
+            || sudo -n tee "$SYSTEMD_DST/$1" < "$2" > /dev/null
+    fi
+}
+
 # Read FORWARD_ENABLED from the LIVE-CHECKOUT .env. We GREP a single key — we never `source`
 # the file (it must never execute arbitrary content). Absent/unset/anything-not-truthy => false.
 forward_enabled() {
@@ -139,6 +165,12 @@ install_units() {
         return 0
     fi
     local src name tmp
+    # #542: the installed helper's allowlist must match this tree's units; only the operator can reinstall it.
+    if [ -x "$DEPLOYCTL" ] && [ -f scripts/deployctl/dramatic-options-deployctl ] \
+            && ! cmp -s "$DEPLOYCTL" scripts/deployctl/dramatic-options-deployctl; then
+        echo "  WARNING: $DEPLOYCTL differs from this tree's scripts/deployctl/dramatic-options-deployctl;"
+        echo "           the operator should reinstall it (DEPLOYMENT.md, The deployctl helper)"
+    fi
     for src in "$SYSTEMD_SRC"/*.service "$SYSTEMD_SRC"/*.timer; do
         [ -f "$src" ] || continue
         name=$(basename "$src")
@@ -146,12 +178,12 @@ install_units() {
         render_unit "$src" > "$tmp"
         if ! diff -q "$tmp" "$SYSTEMD_DST/$name" >/dev/null 2>&1; then
             echo "  Installing unit: $name"
-            # Two sudo shapes: classic sudo (PROD) allows the wildcard rule
-            # `NOPASSWD: /usr/bin/cp /tmp/* /etc/systemd/system/*`; sudo-rs (DEV) refuses wildcards in
-            # arguments, so it carries one exact `NOPASSWD: /usr/bin/tee /etc/systemd/system/<unit>` per unit.
-            if sudo -n cp "$tmp" "$SYSTEMD_DST/$name" 2>/dev/null \
-                    || sudo -n tee "$SYSTEMD_DST/$name" < "$tmp" > /dev/null; then
+            if install_unit_file "$name" "$tmp"; then
                 UNITS_CHANGED=1
+            elif [ -x "$DEPLOYCTL" ]; then
+                echo "  ERROR: $DEPLOYCTL refused or failed to install $name (reason above). A new unit file or"
+                echo "         directive needs the operator to reinstall the helper (DEPLOYMENT.md, The deployctl helper)."
+                UNITS_FAILED="$UNITS_FAILED $name"
             else
                 echo "  ERROR: could not install $name (needs NOPASSWD: /usr/bin/cp /tmp/* /etc/systemd/system/*,"
                 echo "         or on sudo-rs: NOPASSWD: /usr/bin/tee $SYSTEMD_DST/$name)"
@@ -161,7 +193,7 @@ install_units() {
         rm -f "$tmp"
     done
     if [ "$UNITS_CHANGED" -eq 1 ]; then
-        if ! sudo systemctl daemon-reload; then
+        if ! priv_systemctl daemon-reload; then
             echo "  ERROR: daemon-reload failed"
             UNITS_FAILED="$UNITS_FAILED (daemon-reload)"
         fi
@@ -177,11 +209,11 @@ apply_timers() {
         # (e.g. a new unit sudo-rs could not install) would leave EVERY timer unarmed, in the rollback too.
         local t
         for t in "${TIMERS[@]}"; do
-            sudo systemctl enable --now "$t" || echo "  WARNING: enable --now $t failed (verified in STEP 8)"
+            priv_systemctl enable --now "$t" || echo "  WARNING: enable --now $t failed (verified in STEP 8)"
         done
     else
         echo "  FORWARD_ENABLED=false → timers installed-but-inert (no trading on this env)."
-        sudo systemctl disable --now "${TIMERS[@]}" 2>/dev/null || true
+        priv_systemctl disable --now "${TIMERS[@]}" 2>/dev/null || true
     fi
 }
 
@@ -191,7 +223,7 @@ apply_timers() {
 # panel-parity reference (dashboard_web/api/test_snapshot_parity.py) and can still be run by hand.
 apply_dashboard() {
     echo "  Streamlit dashboard: retired — ensuring $DASHBOARD_SERVICE is stopped and disabled."
-    sudo systemctl disable --now "$DASHBOARD_SERVICE" 2>/dev/null || true
+    priv_systemctl disable --now "$DASHBOARD_SERVICE" 2>/dev/null || true
 }
 
 # Arm the LONG-RUNNING web dashboard (dashboard_web/: FastAPI + React SPA on 127.0.0.1:8602, reached via the
@@ -205,7 +237,7 @@ apply_dashboard() {
 apply_web_dashboard() {
     if [ ! -f scripts/dashboard_web_run.sh ]; then
         echo "  Web dashboard: no scripts/dashboard_web_run.sh in this tree — leaving it stopped."
-        sudo systemctl disable --now "$WEB_SERVICE" 2>/dev/null || true
+        priv_systemctl disable --now "$WEB_SERVICE" 2>/dev/null || true
         return 0
     fi
     chmod +x scripts/dashboard_web_run.sh 2>/dev/null || true   # repair an exec bit stripped on the box
@@ -217,13 +249,13 @@ apply_web_dashboard() {
         echo "  Web dashboard: npm or dashboard_web/ui missing — skipping build (API-only if started)."
     fi
     echo "  Web dashboard: enabling + starting ($WEB_SERVICE) on $ENV_NAME."
-    sudo systemctl enable --now "$WEB_SERVICE" \
+    priv_systemctl enable --now "$WEB_SERVICE" \
         || echo "  WARNING: web dashboard enable --now failed (fail-soft — trading is unaffected)"
 }
 
 # Stop scheduling AND any in-flight oneshot so a `git reset` never lands under a live cycle (R4).
 stop_units() {
-    sudo systemctl stop "${TIMERS[@]}" "${SERVICES[@]}" "$DASHBOARD_SERVICE" "$WEB_SERVICE" 2>/dev/null || true
+    priv_systemctl stop "${TIMERS[@]}" "${SERVICES[@]}" "$DASHBOARD_SERVICE" "$WEB_SERVICE" 2>/dev/null || true
     # Belt-and-suspenders: reap a hand-started dashboard (the pre-service manual instance / an orphan).
     # PORT-qualified — real_options' dashboard is ALSO `streamlit run dashboard.py` on this host (port 8501),
     # so match ONLY our port (8601) to never SIGTERM theirs.
@@ -237,7 +269,7 @@ verify_timers() {
     [ "$(forward_enabled)" = "true" ] || { echo "  (FORWARD_ENABLED=false — timers intentionally inert)"; return 0; }
     local t
     for t in "${TIMERS[@]}"; do
-        if ! sudo systemctl is-active --quiet "$t"; then
+        if ! priv_systemctl is-active --quiet "$t"; then
             echo "  ERROR: timer $t is NOT active after enable!"
             return 1
         fi
@@ -357,7 +389,7 @@ apply_web_dashboard   # fail-soft, never rolls back trading (builds the SPA + ar
 # =========================================================================
 echo "--- 8. Verifying timers... ---"
 if ! verify_timers; then
-    sudo systemctl list-timers "${SERVICE_PREFIX}-*" --no-pager 2>/dev/null || true
+    priv_systemctl list-timers "${SERVICE_PREFIX}-*" --no-pager 2>/dev/null || true
     rollback_and_restart
 fi
 

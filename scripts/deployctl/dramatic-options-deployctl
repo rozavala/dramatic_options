@@ -1,0 +1,267 @@
+#!/bin/bash
+# =============================================================================
+# dramatic-options-deployctl — the ONE privileged command the deploy user may run (#542)
+#
+# Installed by the operator, root-owned 0755, at /usr/local/sbin/dramatic-options-deployctl, and allowed by ONE
+# sudoers rule (DEPLOYMENT.md, "The deployctl helper"). It replaces the broad NOPASSWD rules (`/usr/bin/systemctl`,
+# `/usr/bin/cp /tmp/* /etc/systemd/system/*`, per-unit `/usr/bin/tee`), each of which made the deploy user
+# root-equivalent: unrestricted systemctl or a wildcard cp can do anything, and even an exact tee rule can write a
+# unit with User=root that systemctl then starts. With this helper the deploy user can only:
+#
+#   install <unit>                      write /etc/systemd/system/<unit> from stdin, atomically, and only if the
+#                                       content passes the unit gate below (runs as the caller, never as root)
+#   daemon-reload
+#   enable|disable [--now] <unit>...
+#   start|stop|restart <unit>...
+#   is-active [--quiet] <unit>...
+#   show [--property=A,B] [--value] [--timestamp=unix|utc] <unit>...
+#   list-timers dramatic-options-* --no-pager
+#
+# <unit> must match ^dramatic-options-[a-z0-9@-]+\.(service|timer)$ AND be in the allowlist below. Everything else
+# is refused, with the reason on stderr and exit 2. No eval; `--` before every unit argument; PATH set here; the
+# caller's environment is not read, except SUDO_USER, which sudo itself sets to the invoking user.
+#
+# THE ALLOWLIST MIRRORS scripts/systemd/ (tests/test_deployctl.py pins it). Adding a unit file or a directive to a
+# template means changing this file too, and the operator reinstalling it on each box: until then the deploy of
+# that unit fails loudly (the deploy prints a stale-helper warning when the installed copy differs from the repo's).
+# =============================================================================
+set -euo pipefail
+PATH=/usr/sbin:/usr/bin:/sbin:/bin
+export PATH
+LC_ALL=C
+export LC_ALL
+IFS=$' \t\n'
+umask 022
+
+SYSTEMD_DIR="/etc/systemd/system"
+SYSTEMCTL="/usr/bin/systemctl"
+MAX_UNIT_BYTES=65536
+
+# Installable: exactly the files in scripts/systemd/.
+INSTALL_UNITS=(
+    dramatic-options-l0.service
+    dramatic-options-l0.timer
+    dramatic-options-l1.service
+    dramatic-options-l1.timer
+    dramatic-options-l2.service
+    dramatic-options-l2.timer
+    dramatic-options-notify@.service
+    dramatic-options-post-l1.service
+    dramatic-options-post-l1.timer
+    dramatic-options-reach.service
+    dramatic-options-reach.timer
+    dramatic-options-web.service
+)
+# Control-only (stop/disable, never installable): the retired Streamlit dashboard, which deploy.sh keeps disabled.
+RETIRED_UNITS=(
+    dramatic-options-dashboard.service
+)
+
+NAME_RE='^dramatic-options-[a-z0-9@-]+\.(service|timer)$'
+# Value rules for the unit gate (in variables: no shell quoting surprises inside [[ =~ ]]).
+AFTER_RE='^[A-Za-z0-9@%._:-]+( [A-Za-z0-9@%._:-]+)*$'
+NUM_RE='^[0-9]+$'
+PATH_RE='^/[A-Za-z0-9_./-]+$'
+ENVFILE_RE='^-?/[A-Za-z0-9_./-]+/\.env$'
+ENV_RE='^[A-Za-z_][A-Za-z0-9_]*=[A-Za-z0-9_./:@%-]*$'
+EXEC_RE='^[-@:|]*/'
+CALENDAR_RE='^[A-Za-z0-9 .:/,*_-]+$'
+USER_RE='^[a-z_][a-z0-9_-]*$'
+PROP_RE='^[A-Za-z]+(,[A-Za-z]+)*$'
+
+refuse() {
+    echo "dramatic-options-deployctl: REFUSED: $*" >&2
+    exit 2
+}
+
+in_list() {   # in_list <needle> <item>...
+    local needle=$1 item
+    shift
+    for item in "$@"; do
+        [ "$item" = "$needle" ] && return 0
+    done
+    return 1
+}
+
+check_name() {   # check_name <unit> <install|control>
+    local u=$1
+    case "$u" in
+        */*|*..*) refuse "unit name with a path separator or '..': '$u'" ;;
+    esac
+    [[ "$u" =~ $NAME_RE ]] || refuse "unit name not of the form dramatic-options-<name>.(service|timer): '$u'"
+    if in_list "$u" "${INSTALL_UNITS[@]}"; then
+        return 0
+    fi
+    if [ "$2" = control ] && in_list "$u" "${RETIRED_UNITS[@]}"; then
+        return 0
+    fi
+    refuse "unit not in the allowlist: '$u'"
+}
+
+# --- The unit gate -----------------------------------------------------------------------------------------------
+# A closed set of sections and directives (exactly what scripts/systemd/ uses), each with a value rule. The point is
+# that nothing installed here runs as anyone but the invoking user: User= and Group= must be present and be the
+# caller's own, no Exec line may carry the '+'/'!' full-privilege prefixes, no capability/namespace/mount directive
+# is accepted at all, and a unit may only pull in (Wants/OnFailure/timer Unit=) our own units.
+unit_refs_ok() {   # unit_refs_ok <value> — Wants= / OnFailure=: network-online.target or our own units
+    local tok
+    local -a toks=()
+    read -r -a toks <<< "$1"
+    [ "${#toks[@]}" -ge 1 ] || return 1
+    for tok in "${toks[@]}"; do
+        case "$tok" in
+            network-online.target) ;;
+            dramatic-options-notify@%n.service) ;;
+            *) in_list "$tok" "${INSTALL_UNITS[@]}" || return 1 ;;
+        esac
+    done
+    return 0
+}
+
+check_unit_content() {   # check_unit_content <file> <unit name> <caller user> <caller group>
+    local file=$1 name=$2 user=$3 group=$4
+    local kind=${name##*.} section="" line key value lineno=0 saw_user=0 saw_group=0 saw_service=0
+    [ -s "$file" ] || refuse "$name: empty unit"
+    if LC_ALL=C grep -q $'[\x01-\x08\x0b-\x1f\x7f\r]' "$file"; then
+        refuse "$name: control characters in the unit"
+    fi
+    while IFS= read -r line || [ -n "$line" ]; do
+        lineno=$((lineno + 1))
+        case "$line" in
+            ""|"#"*|";"*) continue ;;
+            *\\) refuse "$name:$lineno: line continuation" ;;
+            "["*"]")
+                section=${line#[}
+                section=${section%]}
+                case "$kind:$section" in
+                    service:Unit|service:Service|service:Install|timer:Unit|timer:Timer|timer:Install) ;;
+                    *) refuse "$name:$lineno: section [$section] not allowed in a .$kind" ;;
+                esac
+                [ "$section" = Service ] && saw_service=1
+                continue ;;
+            [A-Za-z]*=*) ;;
+            *) refuse "$name:$lineno: not a comment, a section or Key=value" ;;
+        esac
+        [ -n "$section" ] || refuse "$name:$lineno: directive before any section"
+        key=${line%%=*}
+        value=${line#*=}
+        case "$section:$key" in
+            Unit:Description)
+                ;;
+            Unit:After)
+                [[ "$value" =~ $AFTER_RE ]] || refuse "$name:$lineno: After=$value" ;;
+            Unit:Wants|Unit:OnFailure)
+                unit_refs_ok "$value" || refuse "$name:$lineno: $key= may only name our own units: $value" ;;
+            Unit:StartLimitIntervalSec|Unit:StartLimitBurst|Service:TimeoutStartSec|Service:RestartSec)
+                [[ "$value" =~ $NUM_RE ]] || refuse "$name:$lineno: $key=$value" ;;
+            Service:Type)
+                case "$value" in oneshot|simple) ;; *) refuse "$name:$lineno: Type=$value" ;; esac ;;
+            Service:User)
+                [ "$value" = "$user" ] || refuse "$name:$lineno: User=$value (must be the caller, $user)"
+                saw_user=1 ;;
+            Service:Group)
+                [ "$value" = "$group" ] || refuse "$name:$lineno: Group=$value (must be the caller's group, $group)"
+                saw_group=1 ;;
+            Service:SupplementaryGroups)
+                [ "$value" = systemd-journal ] || refuse "$name:$lineno: SupplementaryGroups=$value" ;;
+            Service:WorkingDirectory)
+                [[ "$value" =~ $PATH_RE ]] || refuse "$name:$lineno: WorkingDirectory=$value" ;;
+            Service:EnvironmentFile)
+                [[ "$value" =~ $ENVFILE_RE ]] || refuse "$name:$lineno: EnvironmentFile=$value" ;;
+            Service:Environment)
+                [[ "$value" =~ $ENV_RE ]] \
+                    || refuse "$name:$lineno: Environment=$value" ;;
+            Service:ExecStart)
+                # '+' and '!' (and '!!') run the command with full privileges, ignoring User=.
+                [[ "$value" =~ $EXEC_RE ]] || refuse "$name:$lineno: ExecStart must be an absolute path with no '+'/'!' prefix: $value" ;;
+            Service:Restart)
+                case "$value" in no|on-failure) ;; *) refuse "$name:$lineno: Restart=$value" ;; esac ;;
+            Timer:OnCalendar)
+                [[ "$value" =~ $CALENDAR_RE ]] || refuse "$name:$lineno: OnCalendar=$value" ;;
+            Timer:Persistent)
+                case "$value" in true|false) ;; *) refuse "$name:$lineno: Persistent=$value" ;; esac ;;
+            Timer:Unit)
+                in_list "$value" "${INSTALL_UNITS[@]}" || refuse "$name:$lineno: Unit=$value is not our unit" ;;
+            Install:WantedBy)
+                case "$value" in timers.target|multi-user.target) ;; *) refuse "$name:$lineno: WantedBy=$value" ;; esac ;;
+            *)
+                refuse "$name:$lineno: directive $key= not allowed in [$section]" ;;
+        esac
+    done < "$file"
+    if [ "$kind" = service ]; then
+        # No User= means root: a .service must name the caller explicitly.
+        [ "$saw_service" = 1 ] && [ "$saw_user" = 1 ] && [ "$saw_group" = 1 ] \
+            || refuse "$name: a .service must have a [Service] section with User= and Group="
+    fi
+}
+
+caller_identity() {   # sets CALLER_USER / CALLER_GROUP from SUDO_USER (set by sudo itself, not by the caller)
+    CALLER_USER=${SUDO_USER:-}
+    [ -n "$CALLER_USER" ] || refuse "install must be run through sudo by the deploy user (no SUDO_USER)"
+    [[ "$CALLER_USER" =~ $USER_RE ]] || refuse "unexpected SUDO_USER '$CALLER_USER'"
+    local uid
+    uid=$(id -u -- "$CALLER_USER" 2>/dev/null) || refuse "unknown user '$CALLER_USER'"
+    [ "$uid" != 0 ] || refuse "install as root is not a deploy (SUDO_USER is root)"
+    CALLER_GROUP=$(id -gn -- "$CALLER_USER" 2>/dev/null) || refuse "no primary group for '$CALLER_USER'"
+    [ "$CALLER_GROUP" != root ] || refuse "the caller's primary group is root"
+}
+
+do_install() {
+    [ "$#" -eq 1 ] || refuse "install takes exactly one unit name"
+    local name=$1 tmp size
+    check_name "$name" install
+    caller_identity
+    tmp=$(mktemp "$SYSTEMD_DIR/.deployctl.XXXXXXXX")
+    # shellcheck disable=SC2064  # expand $tmp now: the trap must remove THIS file
+    trap "rm -f -- '$tmp'" EXIT
+    head -c $((MAX_UNIT_BYTES + 1)) > "$tmp"
+    size=$(stat -c %s -- "$tmp")
+    [ "$size" -le "$MAX_UNIT_BYTES" ] || refuse "$name: unit larger than $MAX_UNIT_BYTES bytes"
+    check_unit_content "$tmp" "$name" "$CALLER_USER" "$CALLER_GROUP"
+    chmod 0644 -- "$tmp"
+    # rename(2) in the same directory: atomic, and it replaces a symlink at the destination instead of following it.
+    mv -f -T -- "$tmp" "$SYSTEMD_DIR/$name"
+    trap - EXIT
+}
+
+# --- main ---------------------------------------------------------------------------------------------------------
+[ "$#" -ge 1 ] || refuse "no verb (install | daemon-reload | enable | disable | start | stop | restart | is-active | show | list-timers)"
+VERB=$1
+shift
+
+case "$VERB" in
+    install)
+        do_install "$@"
+        exit 0 ;;
+    daemon-reload)
+        [ "$#" -eq 0 ] || refuse "daemon-reload takes no arguments"
+        exec "$SYSTEMCTL" daemon-reload ;;
+    list-timers)
+        [ "$#" -eq 2 ] && [ "$1" = 'dramatic-options-*' ] && [ "$2" = --no-pager ] \
+            || refuse "list-timers takes exactly: 'dramatic-options-*' --no-pager"
+        exec "$SYSTEMCTL" list-timers --no-pager -- 'dramatic-options-*' ;;
+    enable|disable|start|stop|restart|is-active|show) ;;
+    *)
+        refuse "unknown verb '$VERB'" ;;
+esac
+
+OPTS=()
+UNITS=()
+for arg in "$@"; do
+    case "$VERB:$arg" in
+        enable:--now|disable:--now|is-active:--quiet|show:--value|show:--timestamp=unix|show:--timestamp=utc)
+            in_list "$arg" ${OPTS[@]+"${OPTS[@]}"} && refuse "option given twice: $arg"
+            OPTS+=("$arg") ;;
+        show:--property=*)
+            [[ "${arg#--property=}" =~ $PROP_RE ]] || refuse "bad property list: '$arg'"
+            OPTS+=("$arg") ;;
+        *:-*)
+            refuse "option '$arg' not allowed for $VERB" ;;
+        *)
+            check_name "$arg" control
+            UNITS+=("$arg") ;;
+    esac
+done
+[ "${#UNITS[@]}" -ge 1 ] || refuse "$VERB needs at least one unit"
+
+exec "$SYSTEMCTL" "$VERB" ${OPTS[@]+"${OPTS[@]}"} -- "${UNITS[@]}"

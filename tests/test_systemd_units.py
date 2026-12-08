@@ -156,7 +156,9 @@ def _run_install_units(tmp_path, *, sudo_ok: bool, allow: str = "cp") -> tuple[s
     # exact per-unit rules) and refuses everything else, the way a missing NOPASSWD rule does.
     ok_cp = 'command cp "$2" "$3"' if sudo_ok and allow == "cp" else "return 1"
     ok_tee = 'command tee "$2"' if sudo_ok and allow == "tee" else "return 1"
-    fake_sudo = ('sudo() { [ "$1" = "-n" ] && shift; case "$1" in cp) ' + ok_cp + ";; tee) " + ok_tee +
+    # #542: DEPLOYCTL absent → the pre-helper fallback (the helper path: tests/test_deployctl.py).
+    absent = f'DEPLOYCTL="{tmp_path}/absent"\n' + _deploy_function("priv_systemctl") + _deploy_function("install_unit_file")
+    fake_sudo = absent + ('sudo() { [ "$1" = "-n" ] && shift; case "$1" in cp) ' + ok_cp + ";; tee) " + ok_tee +
                  ";; *) return 0;; esac; }\n")
     script = (f'set -e\nSYSTEMD_SRC="{src}"\nSYSTEMD_DST="{dst}"\nREPO_ROOT=/r\nENV_NAME=DEV\n' + fake_sudo +
               _deploy_function("render_unit") + _deploy_function("install_units") +
@@ -226,7 +228,8 @@ def test_apply_timers_arms_every_installable_timer_when_one_is_missing():
     import subprocess
 
     # A fake systemctl that, like systemd, refuses the WHOLE enable when any listed unit file is missing.
-    fake = ('sudo() { [ "$1" = "-n" ] && shift; if [ "$1" = systemctl ] && [ "$2" = enable ]; then shift 3; '
+    fake = ('DEPLOYCTL=/nonexistent\n' + _deploy_function("priv_systemctl") +   # #542: the helper is absent
+            'sudo() { [ "$1" = "-n" ] && shift; if [ "$1" = systemctl ] && [ "$2" = enable ]; then shift 3; '
             'for u in "$@"; do [ "$u" = missing.timer ] && return 1; done; '
             'for u in "$@"; do echo "ARMED $u"; done; return 0; fi; return 0; }\n'
             'forward_enabled() { echo true; }\n')
