@@ -308,14 +308,15 @@ check_unit_content() {   # check_unit_content <file> <unit name> <caller user> <
 }
 
 # Why the arming marker does not arm <env> ("" when it does). The rules of #541's scripts/live_arming.sh: a regular
-# file (not a symlink), readable, in a directory that is not a symlink; both owned by LIVE_MARKER_OWNER_UID and not
-# group- or other-writable; exactly one line (trailing whitespace allowed) equal to <env>, no further non-empty line.
+# file (not a symlink), in a directory that is not a symlink; both owned by LIVE_MARKER_OWNER_UID and not group- or
+# other-writable; exactly one line (trailing whitespace allowed) equal to <env>, no further non-empty line. And
+# OTHER-READABLE (o+r): live_arming.sh tests readability as the deploy user, while this helper runs as root, for whom
+# `[ -r ]` is always true; a marker only root can read is not armed for #541, so it must not arm here either.
 marker_problem() {   # marker_problem <env>
     local env=$1 dir target st owner mode first rest
     if [ -L "$LIVE_MARKER" ]; then echo "the marker $LIVE_MARKER is a symlink"; return; fi
     if [ ! -e "$LIVE_MARKER" ]; then echo "no arming marker at $LIVE_MARKER"; return; fi
     if [ ! -f "$LIVE_MARKER" ]; then echo "the marker $LIVE_MARKER is not a regular file"; return; fi
-    if [ ! -r "$LIVE_MARKER" ]; then echo "the marker $LIVE_MARKER is unreadable"; return; fi
     dir=$(dirname -- "$LIVE_MARKER")
     if [ -L "$dir" ]; then echo "the marker's directory $dir is a symlink"; return; fi
     for target in "$dir" "$LIVE_MARKER"; do
@@ -328,6 +329,7 @@ marker_problem() {   # marker_problem <env>
         case "$mode" in *[!0-7]*|"") echo "$target has an unreadable mode '$mode'"; return ;; esac
         if (( 8#$mode & 8#022 )); then echo "$target is group- or other-writable (mode $mode)"; return; fi
     done
+    if ! (( 8#$mode & 8#004 )); then echo "the marker $LIVE_MARKER is not other-readable (mode $mode)"; return; fi
     first=$(head -n 1 -- "$LIVE_MARKER" 2>/dev/null) || { echo "the marker $LIVE_MARKER could not be read"; return; }
     first=${first%"${first##*[![:space:]]}"}
     rest=$(tail -n +2 -- "$LIVE_MARKER" 2>/dev/null | tr -d '[:space:]') \

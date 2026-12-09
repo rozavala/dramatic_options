@@ -135,10 +135,13 @@ priv_systemctl_each() {
     return "$rc"
 }
 
-# Before anything moves (#574 round 2, M1): with the helper installed, ask it whether it knows every unit this tree
-# will stop, disable, enable and install. A helper older than the tree (a unit added since the operator installed it)
-# refuses with exit 2; finding that out mid-deploy would leave timers running or unarmed, so the deploy stops here.
-# A no-op when the helper is absent.
+# Before STEP 1 (#574 rounds 2-3): with the helper installed, ask it whether it knows every unit this tree will stop,
+# disable, enable and install. A helper older than the tree (a unit added since the operator installed it) refuses
+# those names with exit 2. This only WARNS, loudly, and the deploy goes on: the CI workflow has already moved the
+# checkout (`git reset --hard`) before deploy.sh runs, so stopping here would leave the new code under the old venv
+# with the timers still armed. Going on, the per-unit stop/disable reach every unit the helper knows, and a unit it
+# refuses ends in the deploy's existing failure paths (a stale install fails the deploy at the end; a timer it cannot
+# arm fails STEP 8, which rolls back). A no-op when the helper is absent.
 deployctl_preflight() {
     [ -x "$DEPLOYCTL" ] || return 0
     local src rc=0
@@ -150,14 +153,16 @@ deployctl_preflight() {
         && sudo -n "$DEPLOYCTL" check enable "${TIMERS[@]}" "$WEB_SERVICE" \
         && { [ "${#installs[@]}" -eq 0 ] || sudo -n "$DEPLOYCTL" check install "${installs[@]}"; }; } || rc=$?
     [ "$rc" -eq 0 ] && return 0
+    echo "  !!! ================================================================== !!!"
     if [ "$rc" -eq 2 ]; then
-        echo "--- DEPLOY REFUSED: $DEPLOYCTL is older than this tree (it does not know a unit above) ---"
-        echo "--- reinstall it from this checkout (DEPLOYMENT.md, The deployctl helper, step 2), then re-run. ---"
+        echo "  !!! deployctl is older than this tree — reinstall it; units it doesn't know will fail below"
+        echo "  !!! (DEPLOYMENT.md, The deployctl helper, step 2; its refusal is printed above)"
     else
-        echo "--- DEPLOY REFUSED: could not run $DEPLOYCTL through sudo -n (exit $rc): check its sudoers rule. ---"
+        echo "  !!! could not run $DEPLOYCTL through sudo -n (exit $rc) — check its sudoers rule;"
+        echo "  !!! every privileged step below will fail"
     fi
-    echo "--- Nothing was stopped, installed or re-armed. ---"
-    exit 1
+    echo "  !!! ================================================================== !!!"
+    return 0
 }
 
 # Write one rendered unit file ($2) to $SYSTEMD_DST/$1 (#542): through the helper when it is installed (it checks the
@@ -357,7 +362,7 @@ rollback_and_restart() {
 # =========================================================================
 # STEP 1: Stop timers + any in-flight cycle (before touching the checkout)
 # =========================================================================
-deployctl_preflight   # #574: refuse here, before STEP 1, if the installed helper does not know this tree's units
+deployctl_preflight   # #574: WARN before STEP 1 when the installed helper does not know this tree's units
 echo "--- 1. Stopping timers / in-flight cycle... ---"
 stop_units
 

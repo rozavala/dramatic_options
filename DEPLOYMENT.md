@@ -188,10 +188,17 @@ leaked):
 - An `ExecStart=` that ends in `--live` installs only when the unit's one `DRAMATIC_ENV=` is `PROD` **and** #541's
   arming marker `/etc/dramatic-options/live-armed` is valid. The helper checks the marker root-side with the same
   rules as `scripts/live_arming.sh`:
-  - a regular file, not a symlink, readable;
+  - a regular file, not a symlink, and **other-readable** (`o+r`, e.g. mode 0644). The helper runs as root, which
+    can read anything, so it checks the mode instead. #541's deploy-side check reads the marker as the deploy user,
+    and a marker only root can read arms neither of them;
   - in a directory that is not a symlink;
   - the file and its directory both owned by root and not group- or other-writable;
   - exactly one line, equal to `PROD`.
+
+  The marker is checked **only when a unit is installed**. Removing it does not take `--live` off units that are
+  already installed; only a deploy that renders them without `--live` does that. So the disarm steps (#541's
+  "Disarm" section) end with a check: confirm that
+  `systemctl cat dramatic-options-l1.service dramatic-options-l2.service | grep -- --live` prints nothing.
 
 When `systemd-analyze` is present, it re-checks a unit that has passed. It is advisory: it never blocks or overrides
 the gate. Every refusal goes to stderr with exit 2.
@@ -200,9 +207,15 @@ the gate. Every refusal goes to stderr with exit 2.
 exactly the pre-#542 commands, so merging this changes nothing on either box.
 
 With the helper installed:
-- Before STEP 1, the deploy asks it (`check`) whether it knows every unit this tree stops, enables and installs. A
-  helper older than the tree fails the deploy right there, before anything is stopped, with "older than this tree:
-  reinstall it".
+- Before STEP 1, the deploy asks it (`check`) whether it knows every unit this tree stops, enables and installs. If
+  the helper is older than the tree, the deploy prints a loud `!!! deployctl is older than this tree — reinstall it`
+  WARNING and **carries on**. It does not stop there, because the CI workflow has already moved the checkout with
+  `git reset --hard`, and stopping would leave the new code on the old venv with the timers armed. The units the
+  helper does not know then fail through the existing paths:
+  - a timer it cannot arm fails STEP 8, which rolls back;
+  - a unit it cannot install fails the deploy at the end as STALE.
+
+  Reinstall the helper (step 2) and re-run the deploy.
 - Stop and disable go one unit per call, so one refused name cannot leave the rest running.
 - A unit whose content the gate refuses fails the deploy at the end, like any stale unit.
 - The deploy prints a WARNING when the installed helper differs from the checkout's copy.
@@ -251,21 +264,28 @@ remove the broad rules.
 First, a one-time audit of what the broad rules could already have left in `/etc/systemd/system`. Run as the operator:
 
 ```bash
-# a) drop-ins can override any directive of a unit the gate checked. Expect NO output:
+# a) drop-ins can override any directive of a unit the gate checked: the unit's own (<unit>.d), a prefix one
+#    (systemd applies dramatic-.service.d and dramatic-options-.service.d to every dramatic-options-* service) and the
+#    type-wide ones (service.d, timer.d apply to EVERY service/timer). Expect NO output:
 sudo find /etc/systemd/system /etc/systemd/system.control /run/systemd/system /run/systemd/system.control \
-    -maxdepth 1 -name 'dramatic-options-*.d' 2>/dev/null
+    -maxdepth 1 \( -name 'dramatic-options-*.service.d' -o -name 'dramatic-options-*.timer.d' \
+    -o -name 'dramatic-options-*.d' -o -name 'dramatic-*.d' -o -name 'service.d' -o -name 'timer.d' \) 2>/dev/null
 # b) our unit files must be regular, root-owned, 0644 files. Expect NO output (no symlink, nothing else):
 sudo find /etc/systemd/system -maxdepth 1 -name 'dramatic-options-*' \
     \( ! -type f -o ! -user root -o -perm /022 \) -exec ls -ld {} +
 # c) the retired Streamlit unit: if it is still installed, remove it (the helper only stops and disables it):
 ls -l /etc/systemd/system/dramatic-options-dashboard.service 2>/dev/null \
     && sudo rm /etc/systemd/system/dramatic-options-dashboard.service && sudo systemctl daemon-reload
-# d) what systemd actually runs for each of our units (each "# /..." header line names a file it read):
-systemctl cat 'dramatic-options-*' | grep '^# /'
+# d) what systemd actually reads for each of our 12 units (each "# /..." header line names a file it read):
+systemctl cat dramatic-options-l0.service dramatic-options-l0.timer dramatic-options-l1.service \
+    dramatic-options-l1.timer dramatic-options-l2.service dramatic-options-l2.timer dramatic-options-notify@.service \
+    dramatic-options-post-l1.service dramatic-options-post-l1.timer dramatic-options-reach.service \
+    dramatic-options-reach.timer dramatic-options-web.service | grep '^# /'
 ```
 
 Anything a) or b) prints, and any file d) names other than `/etc/systemd/system/dramatic-options-<unit>`, was not
-written by the helper: read it, and remove it before you go on. Then remove the broad rules. List them first with
+written by the helper: read it, and remove it before you go on. (`systemctl cat` with a unit that is not installed
+prints an error for that unit; that is expected only for one whose deploy has not landed yet.) Then remove the broad rules. List them first with
 `sudo grep -rn 'systemctl\|/etc/systemd/system' /etc/sudoers /etc/sudoers.d/`, edit with `sudo visudo` (or
 `sudo visudo -f /etc/sudoers.d/<file>`), and run `sudo visudo -c` afterwards.
 

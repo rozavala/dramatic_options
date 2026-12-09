@@ -425,16 +425,22 @@ def _marker_case(dst: Path, case: str) -> None:
             "other-writable file": ("PROD\n", 0o646, 0o755),
             "group-writable dir": ("PROD\n", 0o644, 0o775),
             "unreadable": ("PROD\n", 0o000, 0o755),
+            # root can read anything, so the helper (root) requires o+r: the deploy user's own check in #541's
+            # live_arming.sh reads the marker as that user, and a marker only root can read is not armed there
+            "owner-only readable": ("PROD\n", 0o600, 0o755),
+            "group- but not other-readable": ("PROD\n", 0o640, 0o755),
         }[case]
         _arm(dst, content, fmode, dmode)
 
 
 _BAD_MARKERS = ["symlink", "dir symlink", "a directory", "names DEV", "two lines", "empty", "extra word", "lower case",
-                "group-writable file", "other-writable file", "group-writable dir", "unreadable"]
+                "group-writable file", "other-writable file", "group-writable dir", "unreadable", "owner-only readable",
+                "group- but not other-readable"]
 
 
 _MARKER_REASONS = {"symlink": "is a symlink", "dir symlink": "directory", "a directory": "not a regular file",
-                   "unreadable": "unreadable", "names DEV": "does not name 'PROD'", "two lines": "exactly one line",
+                   "unreadable": "not other-readable", "owner-only readable": "not other-readable",
+                   "group- but not other-readable": "not other-readable", "names DEV": "does not name 'PROD'", "two lines": "exactly one line",
                    "group-writable file": "group- or other-writable", "group-writable dir": "group- or other-writable"}
 
 
@@ -784,18 +790,33 @@ _NEW_TIMER = ('"${SERVICE_PREFIX}-post-l1.timer")', '"${SERVICE_PREFIX}-post-l1.
 
 @pytest.mark.parametrize("forward", ["true", "false"])
 @pytest.mark.parametrize("how", ["a timer in TIMERS", "a service in SERVICES", "a new template"])
-def test_a_helper_older_than_the_tree_fails_the_deploy_before_anything_moves(tmp_path, forward, how):
+def test_a_helper_older_than_the_tree_warns_and_the_deploy_ends_coherent(tmp_path, forward, how):
+    """#574 round 3: the CI workflow has already `git reset --hard` the checkout when deploy.sh runs, so an older
+    helper must not stop the deploy before STEP 1 (that left new code, old venv, armed timers). It WARNS, and the
+    deploy runs into its existing failure paths: every unit the helper knows is stopped; a timer it cannot arm fails
+    STEP 8 and rolls back; a unit it cannot install fails the deploy at the end; an inert env stays inert."""
     env = _DEV_ENV.replace("FORWARD_ENABLED=true", f"FORWARD_ENABLED={forward}")
     kw = {"a timer in TIMERS": {"patch": _NEW_TIMER},
           "a service in SERVICES": {"patch": _NEW_SERVICE},
           "a new template": {"templates": {"dramatic-options-new.timer":
                                            (SYSTEMD / "dramatic-options-l1.timer").read_text()}}}[how]
     code, out, sudo, sysctl, enabled, inst = run_deploy(tmp_path, helper=True, env=env, **kw)
-    assert code == 1, out
-    assert "older than this tree" in out and "reinstall" in out, out
-    assert "--- 1. Stopping" not in out                     # refused before STEP 1
-    assert _privileged(sysctl) == [] and inst == {} and enabled == []
-    assert all(" check " in c for c in sudo), sudo           # only the helper's name check ran
+    warn = "!!! deployctl is older than this tree — reinstall it; units it doesn't know will fail below"
+    assert warn in out and out.index(warn) < out.index("--- 1. Stopping"), out
+    known = set(_helper_array("INSTALL_UNITS")) | set(_helper_array("RETIRED_UNITS"))
+    step1 = {c.split()[-1] for c in _privileged(sysctl) if c.startswith("stop ")}
+    assert step1 == known - {"dramatic-options-notify@.service"} and len(step1) == 12, step1   # all 12 deploy.sh stops
+    assert sorted(inst) == sorted(p.name for p in SYSTEMD.iterdir())    # every unit the helper knows is installed
+    timers = sorted({t for t in enabled if t.endswith(".timer")})
+    if forward == "false":
+        assert timers == [] and "INITIATING AUTOMATIC ROLLBACK" not in out          # inert stays inert
+    if how == "a timer in TIMERS" and forward == "true":
+        assert code == 1 and "INITIATING AUTOMATIC ROLLBACK" in out                 # STEP 8 failed → rollback
+        assert timers == _TIMERS                                                    # re-armed per the rolled-back tree
+    elif how == "a new template":
+        assert code == 1 and "installed systemd units are STALE: dramatic-options-new.timer" in out
+    else:
+        assert code == 0, out                                                       # nothing it could not do
 
 
 def test_without_the_helper_a_new_timer_deploys_as_before(tmp_path):
