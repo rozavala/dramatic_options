@@ -671,7 +671,8 @@ _TIMERS = sorted(f"dramatic-options-{t}.timer" for t in ("l0", "l1", "l2", "reac
 
 
 def run_deploy(tmp_path: Path, *, helper: bool, templates: dict[str, str] | None = None,
-               repo_helper_matches: bool = True, env: str = _DEV_ENV, patch: tuple[str, str] | None = None):
+               repo_helper_matches: bool = True, env: str = _DEV_ENV, patch: tuple[str, str] | None = None,
+               env_name: str = "DEV"):
     """The real deploy.sh in a temp repo with stubbed sudo/systemctl/pkill/pip/npm/git and a temp SYSTEMD_DST.
     ``helper``: DEPLOYCTL points at the real helper (its paths pointed into the sandbox), else at a missing file.
     → (exit code, output, sudo calls, systemctl calls, enabled units, installed units)."""
@@ -710,7 +711,7 @@ def run_deploy(tmp_path: Path, *, helper: bool, templates: dict[str, str] | None
     (repo / "venv" / "bin" / "activate").write_text("")
     (repo / ".env").write_text(env)
     run_env = {k: v for k, v in os.environ.items() if k not in ("ENV_NAME", "HEALTH_URL", "SUDO_USER")}
-    run_env.update(PATH=f"{bindir}:{os.environ['PATH']}", SANDBOX=str(sandbox), ENV_NAME="DEV")
+    run_env.update(PATH=f"{bindir}:{os.environ['PATH']}", SANDBOX=str(sandbox), ENV_NAME=env_name)
     r = subprocess.run(["bash", "deploy.sh"], cwd=repo, capture_output=True, text=True, timeout=120, env=run_env)
 
     def lines(p: Path) -> list[str]:
