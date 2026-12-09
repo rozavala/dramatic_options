@@ -13,7 +13,7 @@
 # rule, L1 not finished) are log lines and exit 0; the disabled repeat probe is one INFO line with no DB write.
 # Exit 1 only if a pass raised → OnFailure page.
 [Unit]
-Description=Dramatic Options post-L1 measurement passes (#456 repeat probe, #464 held reads; never trades)
+Description=Dramatic Options post-L1 measurement passes (#456 repeat probe, #464 held reads, never trades)
 After=network-online.target dramatic-options-l1.service
 Wants=network-online.target
 OnFailure=dramatic-options-notify@%n.service
@@ -25,6 +25,7 @@ Group=__GROUP__
 WorkingDirectory=__REPO_ROOT__
 EnvironmentFile=__REPO_ROOT__/.env
 Environment=PYTHONUNBUFFERED=1
+Environment=DRAMATIC_ENV=__ENV_NAME__
 # Hang ceiling: the repeat probe is ~50 strategist calls (~10 names x k=5; the L1's whole 3-role council for ~10
 # names measured 6m47s on 11-13), the held pass one full debate per held name; 3600s clears a slow night with retries
 # while SIGTERMing (→ page) a wedged provider. Each pass's own CostLedger caps its spend independently.

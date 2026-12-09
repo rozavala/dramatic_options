@@ -48,6 +48,10 @@
 > `records/2026-11-10_t4_go_no_go_checklist_DRAFT.md` §2 in PR #476).**
 > - **(2):** ≥ 5 resolved **real** positions covering ≥ 2 distinct exit paths, and ≥ 30 resolved in each of the shadow
 >   book and 3A, with the p95 and bootstrap CI rendering for all three books.
+>   - *Reading (2026-12-08, operator word "Yes"; Q1 of `records/2026-12-08_t4_conditions_evidence_read.md`):* the
+>     real leg is counts — ≥ 5 resolved real positions across ≥ 2 exit paths, no CI required at that size. The real
+>     book's CI is shown from n = 8, as the dashboard already does (`MIN_CI_N`, `dashboard_data.py`). The shadow and
+>     3A legs keep ≥ 30 resolved each, with their CIs rendering.
 > - **(4)**, a shape test that can fail, over the resolved real positions (`state.convexity_realized_multiples`):
 >   - (i) every realized multiple M ≥ 0, so no loss beyond the premium;
 >   - (ii) median M ≤ 1;

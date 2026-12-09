@@ -14,20 +14,24 @@ and ``FixedClock``.
 from __future__ import annotations
 
 import logging
+import math
 from dataclasses import dataclass, field
 from datetime import date, datetime
 
 import sentinel_scoring
 import state
 import verticals
-from broker import make_client_order_id
+from broker import CLIENT_ORDER_ID_PREFIX, guard_found_order, make_client_order_id
 from clock import Clock, et_date
 from convexity_data import QuoteProvider
 from council import scoring
-from mark_bound import BoundedMarker
+from mark_bound import BoundedMarker, bid_clears_floor, min_close_bid_of, sellable_bid
 from options_tradability import parse_osi
 
 log = logging.getLogger("monitor")
+# An order that ended at the venue. "not_found": a submit of unknown outcome, journalled under its client_order_id
+# (#554 review), that the venue never received — it ended with nothing filled.
+_ENDED = ("canceled", "cancelled", "expired", "rejected", "not_found")
 
 CONTRACT_MULTIPLIER = 100.0
 
@@ -121,7 +125,11 @@ class MonitorResult:
     profit_taken: int = 0
     time_stopped: int = 0
     deferred: int = 0         # mark-only (#451): a triggered exit left open for the next open-market tick
+    deferred_sellable: int = 0   # of ``deferred``: those with a bid at/above min_close_bid (could have sold; #558)
+    mark_only_cause: str = "market closed"   # why this pass is mark-only, for the deferral log (#558)
     orphaned: int = 0         # §3c (#444): a triggered exit with no sellable bid, left OPEN and tagged orphaned
+    pt_unsellable_bid: int = 0   # #537: a profit-take triggered with its bid under min_close_bid, not acted on (open)
+    read_errors: int = 0      # #565: a triggered real exit whose quote read raised or was non-numeric: open, paged
     unmarked: int = 0
     realized_pnl: float = 0.0
     notes: list[str] = field(default_factory=list)
@@ -163,6 +171,7 @@ def monitor_positions(
     broker=None,
     dry_run: bool = True,
     mark_only: bool = False,
+    mark_only_cause: str = "market closed",
 ) -> MonitorResult:
     """Mark + apply exits to every open position. Returns a MonitorResult.
 
@@ -181,16 +190,27 @@ def monitor_positions(
     sold, so booking one would close the journal row while the contract stays at the broker. Each is logged as
     deferred and stays open; the next open-market tick re-evaluates it through the normal path (a real sell if it
     still triggers and is sellable; left open as ``orphaned`` if its bid is below ``min_close_bid``).
+    ``mark_only_cause`` is what each deferral logs as the reason: "market closed", or (#558) "market-state read
+    FAILED" when the orchestrator could not read the market state.
+
+    A profit-take needs a sellable bid (#537, ``mark_bound.sellable_bid``: bid ≥ ``min_close_bid``; a vertical's long
+    leg): one that triggers on an unsellable quote is not acted on that tick (counted ``pt_unsellable_bid``; no sell,
+    no orphan tag) and is re-evaluated next tick. It applies in every mode (real submit, DRY_RUN, mark-only) and in
+    every null book. A triggered TIME-STOP with no sellable bid is still orphaned (§3c, #444).
+    So a deferred profit-take has already passed ``sellable_bid`` and counts in ``deferred_sellable`` (#558); a
+    deferred time-stop counts there when its bid clears the same floor (``mark_bound.bid_clears_floor``).
+    A real exit whose quote read raises or is not a number (#565) is left open and counted ``read_errors``; the pass
+    goes on to the next position.
     """
     exits = config.get("convexity_exits", {})
     profit_mult = float(exits.get("profit_take_multiple", 4.0))
     time_stop_dte = int(exits.get("time_stop_dte", 21))
-    min_close_bid = float(exits.get("min_close_bid", 0.05))
+    min_close_bid = min_close_bid_of(config)
     conv_map = config.get("council", {}).get("conviction_to_prob")
     now = clock.now()
     today = et_date(now)  # the ET trading date, not the UTC date (#480)
     as_of_iso = now.isoformat()
-    res = MonitorResult()
+    res = MonitorResult(mark_only_cause=mark_only_cause)
     real_submit = broker is not None and not dry_run and not mark_only
     marker = BoundedMarker(quote_provider, underlying_price_of, book="real")   # #533: no mark above its bound
 
@@ -246,42 +266,85 @@ def monitor_positions(
         state.mark_convexity_position(conn, pid, mark=mid, as_of=as_of_iso)
         res.marked += 1
 
-        # 3. Profit-take: mark ≥ profit_mult × entry (per-contract basis).
+        # 3. Profit-take: mark ≥ profit_mult × entry (per-contract basis), on a sellable bid (#537: bid ≥ min_close_bid;
+        #    a vertical's long leg). An unsellable trigger is not acted on this tick — no sell, no orphan, and no
+        #    time-stop at its mark — and the next tick re-evaluates it.
         if entry_pc > 0 and mid * CONTRACT_MULTIPLIER >= profit_mult * entry_pc:
-            if mark_only:
-                _defer(res, pos, f"profit_take_{profit_mult:g}x")
+            if not sellable_bid(pos, quote_provider, book="real", mid=mid, min_close_bid=min_close_bid):
+                res.pt_unsellable_bid += 1
+                continue
+            if mark_only:   # it passed sellable_bid just above, so it could have sold (#558)
+                _defer(res, pos, f"profit_take_{profit_mult:g}x", sellable=True)
                 continue
             _exit_position(conn, pos, mid=mid, entry_pc=entry_pc, contracts=contracts,
                            reason=f"profit_take_{profit_mult:g}x", real_submit=real_submit,
                            broker=broker, quote_provider=quote_provider, min_close_bid=min_close_bid,
                            today=today, as_of_iso=as_of_iso, underlying_price_of=underlying_price_of,
-                           conv_map=conv_map, res=res, counter="profit_taken")
+                           conv_map=conv_map, res=res, counter="profit_taken", clock=clock)
             continue
 
         # 4. Time-stop: close when ≤ time_stop_dte days to expiry (avoid the theta/gamma endgame).
         if dte is not None and dte <= time_stop_dte:
             if mark_only:
-                _defer(res, pos, f"time_stop_{time_stop_dte}dte")
+                _defer(res, pos, f"time_stop_{time_stop_dte}dte",
+                       sellable=_sellable(pos, quote_provider, min_close_bid))
                 continue
             _exit_position(conn, pos, mid=mid, entry_pc=entry_pc, contracts=contracts,
                            reason=f"time_stop_{time_stop_dte}dte", real_submit=real_submit,
                            broker=broker, quote_provider=quote_provider, min_close_bid=min_close_bid,
                            today=today, as_of_iso=as_of_iso, underlying_price_of=underlying_price_of,
-                           conv_map=conv_map, res=res, counter="time_stopped")
+                           conv_map=conv_map, res=res, counter="time_stopped", clock=clock)
 
     return res
 
 
-def _defer(res, pos, reason: str) -> None:
-    """Mark-only (#451): a triggered exit on a closed-market tick is left open, never booked without a sale."""
+def _defer(res, pos, reason: str, *, sellable: bool = True) -> None:
+    """Mark-only (#451): a triggered exit on a closed-market tick is left open, never booked without a sale.
+    ``sellable`` (#558): whether its bid would have let it sell, counted in ``res.deferred_sellable``."""
     res.deferred += 1
-    log.info("EXIT DEFERRED #%d %s (%s): market closed (mark-only) — left open; the next open-market tick "
-             "re-evaluates it", int(pos["id"]), pos["contract_symbol"], reason)
+    if sellable:
+        res.deferred_sellable += 1
+    log.info("EXIT DEFERRED #%d %s (%s): %s (mark-only)%s — left open; the next open-market tick re-evaluates it",
+             int(pos["id"]), pos["contract_symbol"], reason, res.mark_only_cause,
+             "" if sellable else " [no sellable bid]")
+
+
+def _sellable(pos, quote_provider, min_close_bid: float) -> bool:
+    """Whether a held TIME-STOP could have sold (#558 review N2), for the ``deferred_sellable`` page count only: the
+    (long-leg) bid clears ``min_close_bid`` by ``mark_bound.bid_clears_floor``, the one test #537's ``sellable_bid``
+    applies and the first the open-market exit applies (``_exit_position`` / ``_exit_vertical``). Read from the quote
+    the mark just pulled (the Alpaca provider caches the chain per underlying). An error counts as sellable, so the
+    page errs toward being sent; that reading never reaches an exit decision. Never raises."""
+    try:
+        return bid_clears_floor(quote_provider.option_bid(pos["contract_symbol"]), min_close_bid)
+    except Exception:  # noqa: BLE001 — unknown (a read error or a non-numeric bid) ⇒ sellable: page, not silence
+        return True
+
+
+class _ExitReadError(Exception):
+    """#565: an exit-path quote read raised, or returned a value that is not a number. Raised only before anything is
+    sent or written, and caught in ``_exit_position``, which leaves that row open."""
+
+
+def _read_quote(read, contract: str):
+    """``read(contract)`` (an ``option_bid`` / ``option_mid``), with any error raised as ``_ExitReadError`` (#565)."""
+    try:
+        return read(contract)
+    except Exception as e:  # noqa: BLE001 — never sell or book on a quote we could not read
+        raise _ExitReadError(f"{contract} quote read raised: {e!r}") from e
+
+
+def _clears(bid, min_close_bid: float, contract: str) -> bool:
+    """``bid_clears_floor``, with a non-numeric bid raised as ``_ExitReadError`` (#565)."""
+    try:
+        return bid_clears_floor(bid, min_close_bid)
+    except Exception as e:  # noqa: BLE001 — a bid that is not a number is an unreadable bid, not an unsellable one
+        raise _ExitReadError(f"{contract} bid {bid!r} is not a number: {e!r}") from e
 
 
 def _exit_position(
     conn, pos, *, mid, entry_pc, contracts, reason, real_submit, broker, quote_provider,
-    min_close_bid, today, as_of_iso, underlying_price_of, conv_map, res, counter,
+    min_close_bid, today, as_of_iso, underlying_price_of, conv_map, res, counter, clock=None,
 ) -> None:
     """Exit a triggered position. Two-sided real submit when marketable; with no sellable bid, the row stays open
     as ``orphaned`` (§3c, #444); in DRY_RUN / sim (``real_submit`` False), book in-DB at mark.
@@ -289,15 +352,46 @@ def _exit_position(
     ``counter`` is the trigger counter to bump ('profit_taken'/'time_stopped'). Realized P&L only
     accrues when the position is actually *booked closed* (an immediate fill, an in-DB book, or —
     later — a reconciled sell); a resting SELL_TO_CLOSE bumps ``res.closing`` and waits.
+
+    #565: a real-submit quote read that raises, or a bid that is not a number, leaves the row OPEN — nothing sent,
+    nothing booked, no orphan tag — counted in ``res.read_errors``, logged, and paged once per position per ET day
+    ("EXIT READ FAILED"; the only write is that page's ``paged`` stamp); the pass goes on to the next position and the
+    next tick re-evaluates this one. Broker and journalling errors are not caught here: they still propagate.
     """
     pid = int(pos["id"])
     contract = pos["contract_symbol"]
     setattr(res, counter, getattr(res, counter) + 1)
+    try:
+        _exit_real_or_sim(conn, pos, mid=mid, entry_pc=entry_pc, contracts=contracts, reason=reason,
+                          real_submit=real_submit, broker=broker, quote_provider=quote_provider,
+                          min_close_bid=min_close_bid, today=today, as_of_iso=as_of_iso,
+                          underlying_price_of=underlying_price_of, conv_map=conv_map, res=res, counter=counter,
+                          clock=clock)
+    except _ExitReadError as e:
+        setattr(res, counter, getattr(res, counter) - 1)    # nothing exited
+        res.read_errors += 1
+        log.warning("EXIT READ FAILED #%d %s (%s): %s — left open, nothing sent or booked; re-evaluated next tick",
+                    pid, contract, reason, e)
+        # main's crash paged via the unit's OnFailure every tick; a row left open on a persistently unreadable quote
+        # must not sit silently to expiry (#569 review F1). Once per position per ET day, stamped on delivery.
+        _page_once(conn, pos, today, "EXIT READ FAILED",
+                   f"#{pid} {contract} {reason}: {e}. Left open, nothing sent; re-evaluated each tick.")
+
+
+def _exit_real_or_sim(
+    conn, pos, *, mid, entry_pc, contracts, reason, real_submit, broker, quote_provider,
+    min_close_bid, today, as_of_iso, underlying_price_of, conv_map, res, counter, clock=None,
+) -> None:
+    """The body of ``_exit_position`` (#565 split it out so a read error can leave the row open). Raises
+    ``_ExitReadError`` only before anything is sent or written."""
+    pid = int(pos["id"])
+    contract = pos["contract_symbol"]
 
     if real_submit and verticals.is_vertical(pos):
         if _exit_vertical(conn, pos, mid=mid, entry_pc=entry_pc, contracts=contracts, reason=reason, broker=broker,
                           quote_provider=quote_provider, min_close_bid=min_close_bid, today=today,
-                          as_of_iso=as_of_iso, underlying_price_of=underlying_price_of, conv_map=conv_map, res=res):
+                          as_of_iso=as_of_iso, underlying_price_of=underlying_price_of, conv_map=conv_map, res=res,
+                          clock=clock):
             return
         # both legs near worthless: orphaned, as a single leg would be
         _orphan(conn, pos, trigger=reason, why=f"no sellable spread (long bid under min_close_bid {min_close_bid:g} "
@@ -305,11 +399,12 @@ def _exit_position(
                 mid=mid, today=today, as_of_iso=as_of_iso, res=res, counter=counter)
         return
     elif real_submit:
-        bid = quote_provider.option_bid(contract)
-        if bid is not None and bid >= min_close_bid:
-            coid = make_client_order_id("close", contract, str(today))
+        bid = _read_quote(quote_provider.option_bid, contract)
+        if _clears(bid, min_close_bid, contract):   # the one sellability test (#563: NaN never clears)
+            coid = make_client_order_id("close", contract, str(today), attempt=state.close_attempts(pos))
             fill = broker.submit_paper(contract_symbol=contract, qty=contracts, side="sell",
                                        limit_price=round(float(bid), 2), client_order_id=coid)
+            fill = guard_found_order(conn, fill, what=f"#{pid} close {contract}")   # #554 review
             if not fill.filled:
                 log.warning("SELL_TO_CLOSE submit failed #%d %s — left open to retry: %s", pid, contract, fill.note)
                 # #473: a refused close (our pre-check or the venue) is retried every L2 with the same result, so it
@@ -321,6 +416,8 @@ def _exit_position(
             if getattr(fill, "pending", False):
                 state.begin_close_convexity_position(conn, pid, close_order_id=(fill.order_id or coid),
                                                      reason=reason, as_of=as_of_iso)
+                if getattr(fill, "unknown", False):
+                    _note_unknown(conn, pos, fill, coid, clock, as_of_iso, today)
                 res.closing += 1
                 log.info("SELL_TO_CLOSE submitted #%d %s @ %.2f (resting) → closing", pid, contract, float(bid))
                 return
@@ -382,7 +479,7 @@ def _orphan(conn, pos, *, trigger, why, mid, today, as_of_iso, res, counter) -> 
 
 def _exit_vertical(
     conn, pos, *, mid, entry_pc, contracts, reason, broker, quote_provider, min_close_bid, today, as_of_iso,
-    underlying_price_of, conv_map, res,
+    underlying_price_of, conv_map, res, clock=None,
 ) -> bool:
     """Real-submit exit of a debit call vertical (PREREG §5 amendment 2026-11-03b, close-price note 2026-11-03c).
 
@@ -390,26 +487,35 @@ def _exit_vertical(
     selling at the bid, so a time-stopped spread actually closes before expiry (a resting mid order can sit to
     expiry, where an in-the-money long is exercised or the short assigned). Returns True when handled (closed,
     closing, or left open for retry); False when both legs are near worthless (long bid under ``min_close_bid`` or
-    no positive credit), and the caller books it at mark like an unsellable single leg. A broker without a
+    no positive credit) or the credit is not finite (a NaN/inf leg quote, #563), and the caller books it at mark like
+    an unsellable single leg. A broker without a
     multi-leg path, or a refused order, leaves the position OPEN and pages once per position per day."""
     pid, contract, short = int(pos["id"]), pos["contract_symbol"], pos["short_contract_symbol"]
-    long_bid = quote_provider.option_bid(contract)
-    if long_bid is None or long_bid < min_close_bid:
+    long_bid = _read_quote(quote_provider.option_bid, contract)   # #565: a read error leaves it open (the caller)
+    if not _clears(long_bid, min_close_bid, contract):   # #563: a NaN long bid must never price a close at NaN
         return False
-    s_mid, s_bid = quote_provider.option_mid(short), quote_provider.option_bid(short)
-    s_ask = (2.0 * float(s_mid) - float(s_bid)) if (s_mid is not None and s_bid is not None) else None
+    s_mid, s_bid = _read_quote(quote_provider.option_mid, short), _read_quote(quote_provider.option_bid, short)
+    try:
+        s_ask = (2.0 * float(s_mid) - float(s_bid)) if (s_mid is not None and s_bid is not None) else None
+    except Exception as e:  # noqa: BLE001 — #565: a short-leg quote that is not a number
+        raise _ExitReadError(f"{short} short-leg mid {s_mid!r} / bid {s_bid!r} is not a number: {e!r}") from e
     credit = round(float(long_bid) - s_ask, 2) if s_ask is not None else None
     if credit is None or credit <= 0:
         credit = round(float(mid), 2) if mid and mid > 0 else None
+    if credit is not None and not math.isfinite(credit):   # #563 review F1: a NaN/inf leg quote never prices a close
+        log.warning("vertical close #%d +%s/-%s: credit %s is not finite (long bid %s, short ask %s) — not submitted",
+                    pid, contract, short, credit, long_bid, s_ask)
+        return False
     if credit is None or credit <= 0:
         return False
     if not callable(getattr(broker, "submit_spread", None)):
         _page_once(conn, pos, today, "VERTICAL CLOSE NOT PLACEABLE",
                    f"#{pid} {pos['symbol']} +{contract}/-{short}: this broker has no multi-leg path; left open.")
         return True
-    coid = make_client_order_id("close", contract, str(today))
+    coid = make_client_order_id("close", contract, str(today), attempt=state.close_attempts(pos))
     fill = broker.submit_spread(long_symbol=contract, short_symbol=short, qty=contracts, action="close",
                                 limit_price=credit, client_order_id=coid)
+    fill = guard_found_order(conn, fill, what=f"#{pid} close +{contract}/-{short}")   # #554 review
     if not fill.filled:
         log.warning("vertical close refused #%d +%s/-%s — left open to retry: %s", pid, contract, short, fill.note)
         _page_once(conn, pos, today, "VERTICAL CLOSE REFUSED",
@@ -419,6 +525,8 @@ def _exit_vertical(
     if getattr(fill, "pending", False):
         state.begin_close_convexity_position(conn, pid, close_order_id=(fill.order_id or coid), reason=reason,
                                              as_of=as_of_iso)
+        if getattr(fill, "unknown", False):
+            _note_unknown(conn, pos, fill, coid, clock, as_of_iso, today)
         res.closing += 1
         log.info("VERTICAL CLOSE submitted #%d +%s/-%s @ %.2f credit (resting) → closing", pid, contract, short,
                  credit)
@@ -460,6 +568,59 @@ def _page_once(conn, pos, today, title: str, message: str) -> None:
         log.warning("page %r failed to send", title)
 
 
+def _page_unknown_ref(conn, pos, ref, today) -> None:
+    """#554 review: a row journalled under a client_order_id (a submit of unknown outcome) whose order still can't be
+    read: re-paged once per ET day while it stays unknown."""
+    import carry
+
+    if str(ref).startswith(CLIENT_ORDER_ID_PREFIX):
+        of = carry.attempt_of(pos)   # a carry attempt pages on its intent: one page a day per carry, not per attempt
+        _page_once(conn, {"id": of, "contract_symbol": pos["contract_symbol"]} if of else pos, today,
+                   "ORDER OUTCOME UNKNOWN",
+                   f"#{pos['id']} {pos['contract_symbol']}: order {ref} (a submit of unknown outcome) still can't be "
+                   "read at the venue. Left as journalled (counted at risk, nothing placed again); retried every "
+                   "tick.")
+
+
+def _note_unknown(conn, pos, fill, coid, clock, as_of_iso, today) -> None:
+    """A close journalled 'closing' under a submit of unknown outcome: date it at the wall-clock time the submit
+    returned (the grace runs from the send, not the cycle start), and page it once per position per ET day."""
+    sent = clock.now().isoformat() if clock is not None else as_of_iso
+    state.note_unknown_submit(conn, int(pos["id"]), ref=fill.order_id or coid, at=sent)
+    _page_once(conn, pos, today, "ORDER OUTCOME UNKNOWN", f"#{pos['id']} {pos['contract_symbol']}: {fill.note}")
+
+
+def _resolved_ref(conn, pos, oid, info, column: str, today) -> str | None:
+    """#554 round 3: a row journalled under a client order id, now shown by the venue, is re-keyed to the venue order
+    id (so a partial close records the venue id, and the journal can recognise it). If another journal entry —
+    another row, or this row's own partial closes — already references that venue order, it is a settled order
+    re-found by its id: None, and the caller refuses to book from it (paged)."""
+    vid = (info or {}).get("order_id")
+    if not str(oid).startswith(CLIENT_ORDER_ID_PREFIX) or not vid:
+        return oid
+    if state.order_id_referenced(conn, vid):
+        _page_once(conn, pos, today, "ORDER ALREADY IN THE JOURNAL",
+                   f"#{pos['id']} {pos['contract_symbol']}: {oid} resolves to venue order {vid}, which this journal "
+                   "already holds. Not booked again; reconcile by hand.")
+        return None
+    with conn:
+        conn.execute(f"UPDATE convexity_positions SET {column} = ? WHERE id = ?", (vid, int(pos["id"])))
+    return vid
+
+
+def _not_found_ends(conn, pos, broker, now, today) -> bool:
+    """#554 review: may a ``not_found`` read end this row? Not when it was placed on the other venue (the current
+    one can't see it: page once per day, leave it), nor before ``carry.NOT_FOUND_GRACE`` since its submit."""
+    import carry
+
+    if carry.other_venue(conn, pos, broker):
+        _page_once(conn, pos, today, "ORDER ON ANOTHER VENUE",
+                   f"#{pos['id']} {pos['contract_symbol']}: placed on the other venue than the current config reaches; "
+                   "its order can't be read here. Left as journalled — reconcile by hand.")
+        return False
+    return carry.not_found_is_final(pos, now)
+
+
 def _reconcile_closing(
     conn, *, broker, today, as_of_iso, underlying_price_of, conv_map, res,
 ) -> None:
@@ -482,7 +643,8 @@ def _reconcile_closing(
             if oid:
                 # #445: cancel_and_settle, as reconcile_pending does. A sell that filled before or during the cancel
                 # books its fill (a partial one blends with intrinsic); an unknown outcome waits for the next cycle.
-                settled = carry.cancel_and_settle(broker, oid)
+                settled = carry.cancel_and_settle(broker, oid, pos=pos, now=datetime.fromisoformat(as_of_iso),
+                                                  conn=conn)
                 if settled is None:
                     log.warning("expiry while closing #%d %s: cancel outcome not known yet — retried next cycle",
                                 pid, pos["contract_symbol"])
@@ -528,9 +690,17 @@ def _reconcile_closing(
             continue
         info = broker.order_status(oid)
         if info is None:
+            _page_unknown_ref(conn, pos, oid, today)
             continue
         st = str(info.get("state", "")).lower()
-        if st in ("canceled", "cancelled", "expired", "rejected") and carry.filled_qty(info) > 0:
+        if st == "not_found" and not _not_found_ends(conn, pos, broker, datetime.fromisoformat(as_of_iso), today):
+            continue
+        if st != "not_found":
+            oid = _resolved_ref(conn, pos, oid, info, "close_order_id", today)
+            if oid is None:
+                state.revert_closing_to_open(conn, pid, reason="close_ref_already_journalled")
+                continue
+        if st in _ENDED and carry.filled_qty(info) > 0:
             st, info = "filled", carry.settle_terminal(info)   # #449: it sold some before it ended — never reopen at full
         sold = min(carry.filled_qty(info) or contracts, contracts) if st == "filled" else 0
         if st == "filled" and sold < contracts:
@@ -550,9 +720,14 @@ def _reconcile_closing(
             res.closed += 1
             res.realized_pnl += pnl
             log.info("CLOSE FILLED (reconciled) #%d %s @ %.2f → P&L $%.0f", pid, pos["contract_symbol"], price, pnl)
-        elif st in ("canceled", "cancelled", "expired", "rejected"):
+        elif st in _ENDED:
             state.revert_closing_to_open(conn, pid, reason=f"close_{st}")  # retry next cycle (fresh id)
             log.info("CLOSE %s (reconciled) #%d %s — reopened to retry", st, pid, pos["contract_symbol"])
+            if st != "not_found":   # a close the venue accepted and then ended: re-sent each tick, so say so (#554)
+                _page_once(conn, pos, today, "CLOSE ENDED BY VENUE — retrying",
+                           f"#{pid} {pos['contract_symbol']} {reason}: close order {oid} (attempt "
+                           f"{state.close_attempts(pos)}) is {st} at the venue. Reopened; a fresh close is sent on "
+                           "the next open-market tick, every tick until it fills. Use KILL to stop selling.")
         # resting (new/accepted/partially_filled) → leave it working; no cancel_unfilled for closes
 
 
@@ -583,17 +758,26 @@ def reconcile_pending(*, conn, broker, clock: Clock, config: dict) -> int:
             continue
         info = broker.order_status(oid)
         if info is None:
+            _page_unknown_ref(conn, pos, oid, et_date(now))
             continue
         st = str(info.get("state", "")).lower()
+        if st == "not_found" and not _not_found_ends(conn, pos, broker, now, et_date(now)):
+            continue
+        if st != "not_found":
+            oid = _resolved_ref(conn, pos, oid, info, "order_id", et_date(now))
+            if oid is None:
+                state.drop_convexity_position(conn, int(pos["id"]), reason="order_ref_already_journalled")
+                n += 1
+                continue
         is_attempt = carry.settings(config) is not None and carry.live_attempt(conn, pos)
-        if st in ("canceled", "cancelled", "expired", "rejected") and carry.filled_qty(info) > 0:
+        if st in _ENDED and carry.filled_qty(info) > 0:
             st, info = "filled", carry.settle_terminal(info)   # partly filled before it ended: open what filled
         if st == "filled":
             carry.confirm_fill(conn, pos, info, now_iso)
             n += 1
         elif st == "expired" and not is_attempt and carry.make_intent(conn, pos, config, now):
             n += 1                                   # the DAY order lapsed at the close: carry it to the next session
-        elif st in ("canceled", "cancelled", "expired", "rejected"):
+        elif st in _ENDED:
             state.drop_convexity_position(conn, int(pos["id"]), reason=f"order_{st}")
             n += 1
             if not is_attempt:   # a carry attempt's ending is paged once, by the carry worker
@@ -603,7 +787,7 @@ def reconcile_pending(*, conn, broker, clock: Clock, config: dict) -> int:
                 continue                             # a carry attempt keeps working until its own cancel time
             if not cancel_unfilled:
                 continue
-            settled = carry.cancel_and_settle(broker, oid)
+            settled = carry.cancel_and_settle(broker, oid, pos=pos, now=now, conn=conn)
             if settled is None:
                 continue                             # outcome unknown: leave it pending, never drop a live order
             if settled["state"] == "filled":

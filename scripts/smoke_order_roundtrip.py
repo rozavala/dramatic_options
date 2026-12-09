@@ -91,7 +91,7 @@ def run_roundtrip(broker, *, contract_symbol: str, buy_limit: float, sell_limit:
                 px = float(info.get("filled_avg_price") or 0.0)
                 log(f"{side} FILLED @ {px:.2f}")
                 return px
-            if st in ("canceled", "cancelled", "expired", "rejected"):
+            if st in ("canceled", "cancelled", "expired", "rejected", "not_found"):
                 log(f"{side} terminal without fill: {st}")
                 return None
             time.sleep(sleep_s)
@@ -162,7 +162,7 @@ def run_vertical_roundtrip(broker, *, long_symbol: str, short_symbol: str, debit
                 raw = info.get("filled_avg_price")
                 log(f"{side} FILLED — venue filled_avg_price as reported: {raw!r} (record its SIGN)")
                 return abs(float(raw or 0.0))
-            if st in ("canceled", "cancelled", "expired", "rejected"):
+            if st in ("canceled", "cancelled", "expired", "rejected", "not_found"):
                 log(f"{side} terminal without fill: {st}")
                 return None
             time.sleep(sleep_s)
@@ -224,7 +224,8 @@ def main(argv=None) -> int:
         dry = not args.send
         if args.endpoint == "paper":
             from broker import AlpacaPaperBroker
-            broker = AlpacaPaperBroker(api_key, secret_key, dry_run=dry)
+            from data.alpaca_client import alpaca_timeout
+            broker = AlpacaPaperBroker(api_key, secret_key, dry_run=dry, timeout=alpaca_timeout(config))
         else:
             from config_loader import live_allowed
             if not live_allowed(config, cli_live=True):
@@ -239,8 +240,9 @@ def main(argv=None) -> int:
                 print("REFUSED: no safety.live_max_order_notional (set LIVE_MAX_ORDER_NOTIONAL).")
                 return 2
             from broker import AlpacaLiveBroker
+            from data.alpaca_client import alpaca_timeout
             broker = AlpacaLiveBroker(api_key, secret_key, dry_run=dry,
-                                      max_order_notional=float(ceiling))
+                                      max_order_notional=float(ceiling), timeout=alpaca_timeout(config))
         print(f"endpoint={args.endpoint} dry_run={dry} budget=${budget:.0f}")
 
     # ── contract ────────────────────────────────────────────────────────────────────────────
@@ -255,12 +257,12 @@ def main(argv=None) -> int:
             return 2
         from config_loader import require_alpaca_credentials
         from convexity_data import AlpacaChainProvider
-        from data.alpaca_client import AlpacaClient
+        from data.alpaca_client import AlpacaClient, alpaca_timeout
         from feeds import to_equity_feed, to_option_feed
         api_key, secret_key = require_alpaca_credentials(config)
         df = config.get("data_feed", {})
         provider = AlpacaChainProvider(
-            AlpacaClient(api_key, secret_key, paper=True),
+            AlpacaClient(api_key, secret_key, paper=True, timeout=alpaca_timeout(config)),
             equity_feed=to_equity_feed(df.get("equity_bars", "iex")),
             option_feed=to_option_feed(df.get("option_gate", "indicative")))
         px = provider.underlying_price(args.symbol)
