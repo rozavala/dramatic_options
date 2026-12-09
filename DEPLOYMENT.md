@@ -145,11 +145,178 @@ is tested against (`dashboard_web/api/test_snapshot_parity.py`) and can still be
    `DROPLET_HOST_DEV`/`DROPLET_USER_DEV`, `DROPLET_HOST_PROD`/`DROPLET_USER_PROD`,
    `SSH_KNOWN_HOSTS` (host-bound, pins server identity). Pushing to `main` deploys to DEV;
    pushing to `production` deploys to PROD.
-3. **sudoers** must let the deploy user run `systemctl` (install/daemon-reload/enable/disable)
-   for the `dramatic-options-*` units.
+3. **sudoers** must let the deploy user install the units and run `systemctl` (daemon-reload/enable/disable/stop)
+   for the `dramatic-options-*` units: through the broad rules until the operator installs the deployctl helper,
+   then through its one rule (next section, #542).
 
 > Manual deploy on a host (no CI): `cd ~/dramatic_options && ENV_NAME=DEV ./deploy.sh`
 > Inspect timers: `systemctl list-timers 'dramatic-options-*'` · logs: `journalctl -u dramatic-options-l1.service`
+
+## The deployctl helper: one narrow sudo rule (#542, operator act)
+
+**Why.** The deploy user's NOPASSWD rules make it root-equivalent on both boxes. Unrestricted `/usr/bin/systemctl`
+can start or edit any unit. PROD's `/usr/bin/cp /tmp/* /etc/systemd/system/*` wildcard also matches
+`/etc/systemd/system/../../<anywhere>`. Even DEV's exact per-unit `tee` rules let it write
+`dramatic-options-l1.service` with `User=root` and then start it. So anything that runs as the deploy user (the CI
+deploy's SSH key included) could create the T4 arming marker `/etc/dramatic-options/live-armed` (#541). The marker
+would separate the arming *acts* but not the *privilege*.
+
+**After step 5 below** (the helper installed and every broad rule gone, ours and the sibling projects'), the deploy
+identity **cannot** become root, **cannot** create the marker, and **cannot** put `--live` on the scheduled L1/L2
+units unless the operator's marker is already there. It **can** still run `venv/bin/python -m orchestrator --live`
+by hand, as itself, against its own `.env`. The helper cannot stop that, because it is an ordinary process of a user
+who owns the checkout. That run trades live only if the triple gate's other two keys are also set in that `.env`:
+`PAPER=false` and `LIVE_TRADING_ENABLED=true`.
+
+**What.** `scripts/deployctl/dramatic-options-deployctl`, installed root-owned at
+`/usr/local/sbin/dramatic-options-deployctl`, is the only command the new rule allows. It accepts a fixed verb set
+(`install <unit>` from stdin, `daemon-reload`, `enable|disable [--now]`, `start|stop|restart`,
+`is-active [--quiet]`, `list-timers dramatic-options-* --no-pager`, and `check <verb> <unit>...`, which validates
+names and runs nothing). It accepts only units in its allowlist, which mirrors `scripts/systemd/`, plus the retired
+`dramatic-options-dashboard.service`, which it will only stop or disable. It
+installs a unit only if it passes a **positive allowlist** (#574 review: a deny-list over systemd's unit grammar
+leaked):
+- No NUL, tab, CR or other control byte, and no line ending in `\`. Comment lines may carry UTF-8 prose.
+- Every other line is printable ASCII with no `\` and no `;`, and is a section header or `Key=value`.
+- `%` specifiers appear only in the three exact forms the templates use.
+- Every directive's value must match its rule. Most rules are exact values: `Environment=` only the template keys,
+  `EnvironmentFile=` only `<repo>/.env`, a timer's `Unit=` only its own service.
+- Every `ExecStart=` must be one of the exact command lines that unit's template renders to (L1/L2 may add
+  `--live`), under the unit's `WorkingDirectory=`. That directory must be a real directory inside the deploy user's
+  home, also once symlinks are resolved.
+- `User=`, `Group=`, `Type=` and `WorkingDirectory=` appear exactly once, and `User=`/`Group=` are the caller's own.
+- An `ExecStart=` that ends in `--live` installs only when the unit's one `DRAMATIC_ENV=` is `PROD` **and** #541's
+  arming marker `/etc/dramatic-options/live-armed` is valid. The helper checks the marker root-side with the same
+  rules as `scripts/live_arming.sh`:
+  - a regular file, not a symlink, and **other-readable** (`o+r`, e.g. mode 0644), in an **other-searchable**
+    directory (`o+x`, e.g. 0755). The helper runs as root, which
+    can read anything, so it checks the mode instead. #541's deploy-side check reads the marker as the deploy user,
+    and a marker only root can read arms neither of them;
+  - in a directory that is not a symlink;
+  - the file and its directory both owned by root and not group- or other-writable;
+  - exactly one line, equal to `PROD`.
+
+  The marker is checked **only when a unit is installed**. Removing it does not take `--live` off units that are
+  already installed; only a deploy that renders them without `--live` does that. So the disarm steps (#541's
+  "Disarm" section) end with a check: confirm that
+  `systemctl cat dramatic-options-l1.service dramatic-options-l2.service | grep -- --live` prints nothing.
+
+When `systemd-analyze` is present, it re-checks a unit that has passed. It is advisory: it never blocks or overrides
+the gate. Every refusal goes to stderr with exit 2.
+
+`deploy.sh` uses the helper **when `/usr/local/sbin/dramatic-options-deployctl` exists**. Until then it runs
+exactly the pre-#542 commands, so merging this changes nothing on either box.
+
+With the helper installed:
+- Before STEP 1, the deploy asks it (`check`) whether it knows every unit this tree stops, enables and installs. If
+  the helper is older than the tree, the deploy prints a loud `!!! deployctl is older than this tree — reinstall it`
+  WARNING and **carries on**. It does not stop there, because the CI workflow has already moved the checkout with
+  `git reset --hard`, and stopping would leave the new code on the old venv with the timers armed. The units the
+  helper does not know then fail through the existing paths:
+  - a timer it cannot arm fails STEP 8, which rolls back;
+  - a unit it cannot install fails the deploy at the end as STALE.
+
+  Reinstall the helper (step 2) and re-run the deploy.
+- Stop and disable go one unit per call, so one refused name cannot leave the rest running.
+- A unit whose content the gate refuses fails the deploy at the end, like any stale unit.
+- The deploy prints a WARNING when the installed helper differs from the checkout's copy.
+
+> **A new unit file, a new directive, or a changed `ExecStart=`/`Environment=` value in a template needs a helper
+> reinstall** (step 2 below, on each box)
+> **before** the deploy that ships it. Otherwise that deploy fails loudly with the helper's refusal.
+> `tests/test_deployctl.py` fails CI when the allowlist and `scripts/systemd/` drift apart.
+
+> **WARNING: other projects on the same hosts.** The broad rules removed in step 5 may also be used by the
+> sibling projects that deploy on these boxes as the same user: **alpha_options, Real Options' trading-bot,
+> Finance, House**. Before you remove a line, grep each project's deploy scripts for `sudo systemctl`, `sudo cp`
+> and `sudo tee`. Each project that uses them needs its own narrow rule (ideally its own helper) for its own units.
+> Our helper refuses every unit that is not ours. The deploy user stops being root-equivalent only when **no**
+> broad rule is left for it, so #542 is not closed while any project still needs one.
+
+Do this once per box, as the operator, from the deploy checkout (`~/dramatic_options`). The checkout must be at a
+commit that contains the helper (DEV: `main`; PROD: `production`). The deploy user is `console` on PROD and
+`rozavala` on DEV; set `U` to match.
+
+```bash
+U=console        # PROD;  on DEV: U=rozavala
+# 1. The sudoers drop-in, checked before it is installed. It is inert until step 2 creates the path.
+#    The file name has no '.', because sudo skips drop-ins whose names contain one.
+printf '%s ALL=(root) NOPASSWD: /usr/local/sbin/dramatic-options-deployctl\n' "$U" > ~/deployctl.sudoers
+sudo visudo -cf ~/deployctl.sudoers
+sudo install -o root -g root -m 0440 ~/deployctl.sudoers /etc/sudoers.d/dramatic-options-deployctl
+sudo visudo -c && rm ~/deployctl.sudoers
+# 2. The helper itself, root-owned 0755. Repeat this step whenever the helper changes (a deploy WARNING says so).
+sudo install -o root -g root -m 0755 ~/dramatic_options/scripts/deployctl/dramatic-options-deployctl \
+    /usr/local/sbin/dramatic-options-deployctl
+# 3. Check, as the deploy user:
+sudo -n -l | grep -F /usr/local/sbin/dramatic-options-deployctl                       # the rule is there
+sudo -n /usr/local/sbin/dramatic-options-deployctl is-active dramatic-options-l1.timer  # prints active/inactive
+sudo -n /usr/local/sbin/dramatic-options-deployctl start sshd.service; echo "exit $?"   # REFUSED ... exit 2
+# 4. Run a deploy (CI, or `ENV_NAME=<env> ./deploy.sh`). It must finish green, with no "could not install" and
+#    no deployctl WARNING. Unchanged units are not reinstalled, so this proves the control path only. To prove the
+#    install path, rewrite one installed unit with its own (already rendered) content; the file stays byte-identical:
+sudo -n /usr/local/sbin/dramatic-options-deployctl install dramatic-options-l1.timer \
+    < /etc/systemd/system/dramatic-options-l1.timer && echo installed
+```
+
+**5. Only after a green deploy through the helper**, and after the sibling-project check in the WARNING above,
+remove the broad rules.
+
+First, a one-time audit of what the broad rules could already have left in `/etc/systemd/system`. Run as the operator:
+
+```bash
+# a) drop-ins can override any directive of a unit the gate checked: the unit's own (<unit>.d), a prefix one
+#    (systemd applies dramatic-.service.d and dramatic-options-.service.d to every dramatic-options-* service) and the
+#    type-wide ones (service.d, timer.d apply to EVERY service/timer). Expect NO output:
+sudo find /etc/systemd/system /etc/systemd/system.control /run/systemd/system /run/systemd/system.control \
+    -maxdepth 1 \( -name 'dramatic-options-*.service.d' -o -name 'dramatic-options-*.timer.d' \
+    -o -name 'dramatic-options-*.d' -o -name 'dramatic-*.d' -o -name 'service.d' -o -name 'timer.d' \) 2>/dev/null
+# b) our unit files must be regular, root-owned, 0644 files. Expect NO output (no symlink, nothing else):
+sudo find /etc/systemd/system -maxdepth 1 -name 'dramatic-options-*' \
+    \( ! -type f -o ! -user root -o -perm /022 \) -exec ls -ld {} +
+# c) the retired Streamlit unit: if it is still installed, remove it (the helper only stops and disables it):
+ls -l /etc/systemd/system/dramatic-options-dashboard.service 2>/dev/null \
+    && sudo rm /etc/systemd/system/dramatic-options-dashboard.service && sudo systemctl daemon-reload
+# d) what systemd actually reads for each of our 12 units (each "# /..." header line names a file it read):
+systemctl cat dramatic-options-l0.service dramatic-options-l0.timer dramatic-options-l1.service \
+    dramatic-options-l1.timer dramatic-options-l2.service dramatic-options-l2.timer dramatic-options-notify@.service \
+    dramatic-options-post-l1.service dramatic-options-post-l1.timer dramatic-options-reach.service \
+    dramatic-options-reach.timer dramatic-options-web.service | grep '^# /'
+```
+
+Anything a) or b) prints for a `dramatic-*` name, and any file d) names other than
+`/etc/systemd/system/dramatic-options-<unit>`, was not written by the helper: read it, and remove it before you go
+on. The type-wide `service.d`/`timer.d` directories may belong to other software on the box: read them, and remove
+only what should not be there (anything that touches our units, or that the operator does not recognise). (`systemctl cat` with a unit that is not installed
+prints an error for that unit; that is expected only for one whose deploy has not landed yet.) Then remove the broad rules. List them first with
+`sudo grep -rn 'systemctl\|/etc/systemd/system' /etc/sudoers /etc/sudoers.d/`, edit with `sudo visudo` (or
+`sudo visudo -f /etc/sudoers.d/<file>`), and run `sudo visudo -c` afterwards.
+
+- **PROD (`console`, classic sudo):** remove
+  - `NOPASSWD: /usr/bin/systemctl`
+  - `NOPASSWD: /usr/bin/cp /tmp/* /etc/systemd/system/*`
+- **DEV (`rozavala`, sudo-rs):** remove
+  - `NOPASSWD: /usr/bin/systemctl`
+  - the 12 per-unit tee lines, `NOPASSWD: /usr/bin/tee /etc/systemd/system/<unit>`, for `dramatic-options-l0.service`,
+    `-l0.timer`, `-l1.service`, `-l1.timer`, `-l2.service`, `-l2.timer`, `-notify@.service`, `-post-l1.service`,
+    `-post-l1.timer`, `-reach.service`, `-reach.timer` and `-web.service`.
+  - **Keep** `NOPASSWD: /usr/bin/systemctl restart zavala-family.service`. It belongs to another project.
+  - DEV's `rozavala` also holds `(ALL : ALL) ALL` (password-gated): it is the operator's own admin account. On DEV
+    this step narrows the *non-interactive* path (the CI deploy key) only.
+
+Then verify (read-only) that nothing broad is left:
+`sudo -n -l | grep -E '/usr/bin/systemctl$|/etc/systemd/system/\*|/usr/bin/(cp|tee) /etc/systemd'`.
+No output means the deploy user's only privileged command for our units is the helper. Run one more deploy to
+confirm.
+
+**Not closed by the helper:**
+- systemd reads `EnvironmentFile=` as root before it drops to `User=`. A deploy user who points `~/dramatic_options/.env`
+  at a root-only file can therefore have that file's `KEY=value` lines loaded into a service that runs as
+  themselves. This is a read leak, not a write or execute path.
+- `notify@` keeps `SupplementaryGroups=systemd-journal`, so it can read the whole journal.
+
+Both were true before #542 too. The planned follow-up for the first: drop `EnvironmentFile=` from the templates.
+Python already loads the `.env` itself with `load_dotenv`, so systemd (root) need not read it at all.
 
 ## Scheduled reviews (unattended Claude Code, DEV box)
 
