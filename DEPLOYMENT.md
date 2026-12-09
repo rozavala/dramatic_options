@@ -254,7 +254,9 @@ Then, in this order:
 3. Remove the marker: `sudo rm /etc/dramatic-options/live-armed`.
 4. Deploy with `ENV_NAME=PROD`. It renders L1/L2 without `--live`, disables every timer, and passes the verify gate
    (an inert env skips the key check). Confirm: `systemctl list-timers 'dramatic-options-*'` lists none, and
-   `systemctl cat dramatic-options-l1.service dramatic-options-l2.service | grep ExecStart` shows no `--live`.
+   `systemctl cat dramatic-options-l1.service dramatic-options-l2.service | grep -- --live` prints nothing. Removing
+   the marker does not do this by itself: the deployctl helper (#542) checks the marker only when a unit is
+   installed. Only this deploy's re-render takes `--live` off the installed L1/L2.
 
 A `--live` left in a unit with the `.env` disarmed is inert anyway: `live_allowed` re-reads both flags every run and
 logs "--live requested but gates not satisfied — continuing in PAPER mode".

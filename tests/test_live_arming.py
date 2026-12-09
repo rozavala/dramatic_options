@@ -538,7 +538,11 @@ def run_deploy(tmp_path: Path, env: str, *, env_name: str | None, marker_content
     etc.mkdir(mode=0o755)
     text = DEPLOY.read_text()
     for old, new in (('SYSTEMD_DST="/etc/systemd/system"', f'SYSTEMD_DST="{dst}"'),
-                     ('DEPLOY_LOCK="/tmp/${SERVICE_PREFIX}-deploy.lock"', f'DEPLOY_LOCK="{sandbox}/deploy.lock"')):
+                     ('DEPLOY_LOCK="/tmp/${SERVICE_PREFIX}-deploy.lock"', f'DEPLOY_LOCK="{sandbox}/deploy.lock"'),
+                     # #542: hermetic on a box where the deployctl helper is installed (this sandbox is the
+                     # pre-helper path; tests/test_deployctl.py runs the helper path)
+                     ('DEPLOYCTL="/usr/local/sbin/dramatic-options-deployctl"',
+                      f'DEPLOYCTL="{sandbox}/no-deployctl"')):
         assert text.count(old) == 1, old
         text = text.replace(old, new)
     (repo / "deploy.sh").write_text(text)

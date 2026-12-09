@@ -339,7 +339,7 @@ apply_timers() {
         # install_units + apply_timers re-decide and re-check.
         echo "  !!! INSTALLED L1/L2 DISAGREE WITH THE ARMING DECISION:$LIVE_UNITS_MISMATCH"
         echo "  !!! NOT enabling any timer (fail-closed); disabling them all."
-        sudo systemctl disable --now "${TIMERS[@]}" 2>/dev/null || true
+        priv_systemctl_each disable --now "${TIMERS[@]}" 2>/dev/null || true
         return 0
     fi
     if [ "$(forward_enabled)" = "true" ]; then
