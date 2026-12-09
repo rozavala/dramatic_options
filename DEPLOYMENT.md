@@ -188,7 +188,8 @@ leaked):
 - An `ExecStart=` that ends in `--live` installs only when the unit's one `DRAMATIC_ENV=` is `PROD` **and** #541's
   arming marker `/etc/dramatic-options/live-armed` is valid. The helper checks the marker root-side with the same
   rules as `scripts/live_arming.sh`:
-  - a regular file, not a symlink, and **other-readable** (`o+r`, e.g. mode 0644). The helper runs as root, which
+  - a regular file, not a symlink, and **other-readable** (`o+r`, e.g. mode 0644), in an **other-searchable**
+    directory (`o+x`, e.g. 0755). The helper runs as root, which
     can read anything, so it checks the mode instead. #541's deploy-side check reads the marker as the deploy user,
     and a marker only root can read arms neither of them;
   - in a directory that is not a symlink;
@@ -283,8 +284,10 @@ systemctl cat dramatic-options-l0.service dramatic-options-l0.timer dramatic-opt
     dramatic-options-reach.timer dramatic-options-web.service | grep '^# /'
 ```
 
-Anything a) or b) prints, and any file d) names other than `/etc/systemd/system/dramatic-options-<unit>`, was not
-written by the helper: read it, and remove it before you go on. (`systemctl cat` with a unit that is not installed
+Anything a) or b) prints for a `dramatic-*` name, and any file d) names other than
+`/etc/systemd/system/dramatic-options-<unit>`, was not written by the helper: read it, and remove it before you go
+on. The type-wide `service.d`/`timer.d` directories may belong to other software on the box: read them, and remove
+only what should not be there (anything that touches our units, or that the operator does not recognise). (`systemctl cat` with a unit that is not installed
 prints an error for that unit; that is expected only for one whose deploy has not landed yet.) Then remove the broad rules. List them first with
 `sudo grep -rn 'systemctl\|/etc/systemd/system' /etc/sudoers /etc/sudoers.d/`, edit with `sudo visudo` (or
 `sudo visudo -f /etc/sudoers.d/<file>`), and run `sudo visudo -c` afterwards.

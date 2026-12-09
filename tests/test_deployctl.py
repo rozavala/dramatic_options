@@ -424,6 +424,10 @@ def _marker_case(dst: Path, case: str) -> None:
             "group-writable file": ("PROD\n", 0o664, 0o755),
             "other-writable file": ("PROD\n", 0o646, 0o755),
             "group-writable dir": ("PROD\n", 0o644, 0o775),
+            # #541's scripts run as the deploy user, who cannot reach a marker in a 0750/0700 directory (for them it
+            # is absent), so the helper requires the directory to be other-searchable (o+x) too
+            "dir not other-searchable 0750": ("PROD\n", 0o644, 0o750),
+            "dir not other-searchable 0700": ("PROD\n", 0o644, 0o700),
             "unreadable": ("PROD\n", 0o000, 0o755),
             # root can read anything, so the helper (root) requires o+r: the deploy user's own check in #541's
             # live_arming.sh reads the marker as that user, and a marker only root can read is not armed there
@@ -435,12 +439,14 @@ def _marker_case(dst: Path, case: str) -> None:
 
 _BAD_MARKERS = ["symlink", "dir symlink", "a directory", "names DEV", "two lines", "empty", "extra word", "lower case",
                 "group-writable file", "other-writable file", "group-writable dir", "unreadable", "owner-only readable",
-                "group- but not other-readable"]
+                "group- but not other-readable", "dir not other-searchable 0750", "dir not other-searchable 0700"]
 
 
 _MARKER_REASONS = {"symlink": "is a symlink", "dir symlink": "directory", "a directory": "not a regular file",
                    "unreadable": "not other-readable", "owner-only readable": "not other-readable",
-                   "group- but not other-readable": "not other-readable", "names DEV": "does not name 'PROD'", "two lines": "exactly one line",
+                   "group- but not other-readable": "not other-readable",
+                   "dir not other-searchable 0750": "not other-searchable",
+                   "dir not other-searchable 0700": "not other-searchable", "names DEV": "does not name 'PROD'", "two lines": "exactly one line",
                    "group-writable file": "group- or other-writable", "group-writable dir": "group- or other-writable"}
 
 

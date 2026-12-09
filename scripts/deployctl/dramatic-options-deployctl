@@ -17,7 +17,9 @@
 #   is-active [--quiet] <unit>...
 #   list-timers dramatic-options-* --no-pager
 #   check <verb> <unit>...              validate the names exactly as <verb> would, and run nothing (deploy.sh asks
-#                                       this first, so a helper older than the tree fails the deploy before it moves)
+#                                       this before STEP 1 and, when this helper is older than the tree, prints a
+#                                       loud WARNING and goes on: the units it does not know then fail through the
+#                                       deploy's own paths, a STEP 8 rollback or a STALE failure at the end)
 #
 # The retired dramatic-options-dashboard.service is accepted by stop and disable only.
 # <unit> must match ^dramatic-options-[a-z0-9@-]+\.(service|timer)$ AND be in the allowlist below. Everything else
@@ -310,8 +312,9 @@ check_unit_content() {   # check_unit_content <file> <unit name> <caller user> <
 # Why the arming marker does not arm <env> ("" when it does). The rules of #541's scripts/live_arming.sh: a regular
 # file (not a symlink), in a directory that is not a symlink; both owned by LIVE_MARKER_OWNER_UID and not group- or
 # other-writable; exactly one line (trailing whitespace allowed) equal to <env>, no further non-empty line. And
-# OTHER-READABLE (o+r): live_arming.sh tests readability as the deploy user, while this helper runs as root, for whom
-# `[ -r ]` is always true; a marker only root can read is not armed for #541, so it must not arm here either.
+# OTHER-READABLE (o+r) in an OTHER-SEARCHABLE (o+x) directory: live_arming.sh reads the marker as the deploy user,
+# while this helper runs as root, for whom `[ -r ]` is always true and every directory is searchable; a marker the
+# deploy user cannot reach is absent for #541, so it must not arm here either.
 marker_problem() {   # marker_problem <env>
     local env=$1 dir target st owner mode first rest
     if [ -L "$LIVE_MARKER" ]; then echo "the marker $LIVE_MARKER is a symlink"; return; fi
@@ -330,6 +333,8 @@ marker_problem() {   # marker_problem <env>
         if (( 8#$mode & 8#022 )); then echo "$target is group- or other-writable (mode $mode)"; return; fi
     done
     if ! (( 8#$mode & 8#004 )); then echo "the marker $LIVE_MARKER is not other-readable (mode $mode)"; return; fi
+    mode=$(stat -c '%a' -- "$dir" 2>/dev/null) || { echo "$dir could not be stat'ed"; return; }
+    if ! (( 8#$mode & 8#001 )); then echo "the marker's directory $dir is not other-searchable (mode $mode)"; return; fi
     first=$(head -n 1 -- "$LIVE_MARKER" 2>/dev/null) || { echo "the marker $LIVE_MARKER could not be read"; return; }
     first=${first%"${first##*[![:space:]]}"}
     rest=$(tail -n +2 -- "$LIVE_MARKER" 2>/dev/null | tr -d '[:space:]') \
