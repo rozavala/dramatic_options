@@ -11,7 +11,9 @@ from __future__ import annotations
 import copy
 import importlib.util
 import json
+import os
 import re
+import signal
 import sys
 import uuid
 from datetime import UTC, datetime
@@ -59,7 +61,12 @@ class FakeVenue:
         self.accept_duplicates = False
         self.refuse_mleg = False
         self.stuck_cancel = False        # a cancel the venue ignores
+        self.cancel_to = OrderStatus.CANCELED   # the status a cancel leaves (pending_cancel, pending_review, ...)
         self.raise_on_nested = None      # an exception the nested read raises
+        self.fill_on_submit = False      # the paper simulator fills the order (it never should at 0.01)
+        self.legs_on_coid = False        # a by-client-id read that carries the legs (the benign direction)
+        self.hidden: dict[str, int] = {} # client id → by-client-id reads that still answer 404 (a late landing)
+        self.position_error = False      # every position read fails (a 500)
 
     def submit_order(self, req):
         self.submits.append(req)
@@ -72,13 +79,17 @@ class FakeVenue:
         oid = str(uuid.uuid4())
         self.orders[oid] = {"req": req, "status": OrderStatus.NEW, "mleg": mleg}
         self.by_coid[coid] = oid
+        if self.fill_on_submit:
+            self.orders[oid]["status"] = OrderStatus.FILLED
+            sym = req.symbol if not mleg else req.legs[0].symbol
+            self.positions[sym] = self.positions.get(sym, 0) + 1
         return self._order(oid, nested=False)
 
     def _order(self, oid, *, nested):
         o = self.orders[oid]
         req = o["req"]
         legs = None
-        if o["mleg"] and nested:
+        if o["mleg"] and (nested or self.legs_on_coid):
             legs = [SimpleNamespace(symbol=lg.symbol, side=lg.side, position_intent=lg.position_intent,
                                     ratio_qty=str(lg.ratio_qty), status=o["status"]) for lg in req.legs]
         return SimpleNamespace(id=oid, client_order_id=req.client_order_id, symbol=None if o["mleg"] else req.symbol,
@@ -87,6 +98,9 @@ class FakeVenue:
                                order_class=OrderClass.MLEG if o["mleg"] else OrderClass.SIMPLE, legs=legs)
 
     def get_order_by_client_id(self, coid):
+        if self.hidden.get(coid, 0) > 0:
+            self.hidden[coid] -= 1
+            raise api_error(404, '{"code":40410000,"message":"order not found for ' + coid + '"}')
         if coid not in self.by_coid:
             raise api_error(404, '{"code":40410000,"message":"order not found for ' + coid + '"}')
         return self._order(self.by_coid[coid], nested=False)
@@ -99,9 +113,11 @@ class FakeVenue:
     def cancel_order_by_id(self, oid):
         self.cancels.append(oid)
         if not self.stuck_cancel and self.orders[oid]["status"] == OrderStatus.NEW:
-            self.orders[oid]["status"] = OrderStatus.CANCELED
+            self.orders[oid]["status"] = self.cancel_to
 
     def get_open_position(self, symbol):
+        if self.position_error:
+            raise api_error(500, '{"code":50010000,"message":"internal server error"}')
         q = self.positions.get(symbol, 0)
         if not q:
             raise api_error(404, '{"code":40410000,"message":"position does not exist"}')
@@ -109,6 +125,21 @@ class FakeVenue:
 
     def open_orders(self):
         return [oid for oid, o in self.orders.items() if o["status"] not in (OrderStatus.CANCELED, OrderStatus.FILLED)]
+
+
+class FakeTime:
+    """Wall-clock seconds for the probe's deadlines: only sleep (and an explicit advance) moves it."""
+
+    def __init__(self):
+        self.t = 1000.0
+        self.sleeps: list[float] = []
+
+    def monotonic(self):
+        return self.t
+
+    def sleep(self, s):
+        self.sleeps.append(s)
+        self.t += s
 
 
 class FakeMarket:
@@ -131,12 +162,13 @@ def env(monkeypatch, tmp_path):
     clock = FixedClock(NOW, market_open=True)
     market = FakeMarket({C: (0.40, 0.45), L: (1.10, 1.20), S: (0.50, 0.55)}, clock)
     record = tmp_path / "record.md"
+    ft = FakeTime()
 
-    def run(*argv, config=None, out=True):
-        extra = ["--poll-s", "1"] + (["--out", str(record)] if out else [])
+    def run(*argv, config=None, out=True, poll="1"):
+        extra = ["--poll-s", poll] + (["--out", str(record)] if out else [])
         return probe.main([*argv, *extra], config=copy.deepcopy(config or BASE_CONFIG), market=market,
-                          credentials=("k", "s"), sleep=lambda s: None)
-    return SimpleNamespace(venue=venue, market=market, clock=clock, run=run, record=record, tmp=tmp_path)
+                          credentials=("k", "s"), sleep=ft.sleep, monotonic=ft.monotonic)
+    return SimpleNamespace(venue=venue, market=market, clock=clock, run=run, record=record, tmp=tmp_path, time=ft)
 
 
 def _text(env) -> str:
@@ -274,7 +306,8 @@ def test_send_observes_every_behaviour_and_cancels_everything(env):
     assert "legs null" in t and "leg symbol " + L + " · side buy · position_intent buy_to_open" in t
     assert "statuses seen" in t and "canceled (_ENDED)" in t
     assert "every probe order is terminal (2 venue order(s))" in t and "OPEN:" not in t
-    assert "exit code 0" in t
+    assert "behaviour 5 (status vocabulary): CONFIRMED: seen: new (_LIVE), canceled (_ENDED)" in t
+    assert "NOT OBSERVED" not in t and "exit code 0" in t
 
 
 def test_record_blocks_carry_et_and_utc_and_the_mode(env):
@@ -283,6 +316,11 @@ def test_record_blocks_carry_et_and_utc_and_the_mode(env):
     stamp = r" · \d{4}-\d\d-\d\d \d\d:\d\d:\d\d ET / \d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ · "
     steps = [re.match(r"### #557 venue probe · (.+?)" + stamp + "(.+)$", h).groups() for h in heads]
     assert [s[0].split(" · ")[0] for s in steps] == ["A", "B", "cleanup", "summary"]
+    sending = [ln for ln in _text(env).splitlines() if ln.startswith("SENDING ")]
+    assert [ln.split(" · ")[0] for ln in sending] == ["SENDING B1 first submit",
+                                                      "SENDING B3 identical request again (raw client)",
+                                                      "SENDING B4 AlpacaPaperBroker.submit_paper",
+                                                      "SENDING B6 same id after the cancel (raw client)"]
     assert [s[1] for s in steps] == ["READ-ONLY", "SENT (paper)", "SENT (paper)", "SENT (paper)"]
 
 
@@ -377,8 +415,8 @@ def test_a_lost_reply_is_found_by_client_id_and_cancelled(env, monkeypatch):
 
 
 def test_the_probe_cancels_only_its_own_orders(env):
-    p = probe.Probe(SimpleNamespace(_trading=env.venue), send=True, budget=5, poll_s=1, sleep=lambda s: None,
-                    out=None, today="2026-12-15")
+    p = probe.Probe(SimpleNamespace(_trading=env.venue), send=True, budget=5, poll_s=1, sleep=env.time.sleep,
+                    out=None, today="2026-12-15", monotonic=env.time.monotonic)
     with pytest.raises(RuntimeError, match="not an order this probe placed"):
         p.cancel("someone-elses-order")
     p.send = False
@@ -406,3 +444,258 @@ def test_the_tap_records_raw_responses_without_headers():
     assert tap.seen == ['GET /v2/orders:by_client_order_id?client_order_id=do-x → 404 {"message":"order not found"}']
     tap.close()
     assert Sess.hooks["response"] == []
+
+
+# ── review of #577: the fixes, each failing on cb62287 ───────────────────────────────────────────
+
+def test_b6_is_not_sent_until_the_cancel_is_confirmed_ended(env):
+    """(1) A cancel left in pending_cancel: B6 would only re-observe B3, so it is not sent; 1c is NOT OBSERVED."""
+    env.venue.cancel_to = OrderStatus.PENDING_CANCEL
+    assert env.run("--contract", C, "--send") == 3
+    t = _text(env)
+    assert len(env.venue.submits) == 3                       # B1, B3, B4: no B6
+    assert "B6 NOT SENT" in t
+    assert "behaviour 1c (an ended order's client_order_id stays unique): NOT OBSERVED" in t
+    assert "1c (an ended order's client_order_id stays unique): CONFIRMED" not in t
+
+
+def test_a_late_landing_lost_submit_is_found_by_the_repoll_and_cancelled(env, monkeypatch):
+    """(2) The submit's reply is lost and the venue shows the order only after a few 404s (#557 fix A's race)."""
+    real = env.venue.submit_order
+
+    def lost(req):
+        real(req)
+        env.venue.hidden[req.client_order_id] = 4             # 404 for the next 4 by-client-id reads
+        raise ConnectionError("reply lost")
+    monkeypatch.setattr(env.venue, "submit_order", lost)
+    assert env.run("--contract", C, "--send") == 3
+    assert len(env.venue.orders) == 1 and env.venue.open_orders() == []
+    t = _text(env)
+    assert "its lost submit LANDED" in t and "OPEN?:" not in t
+
+
+def test_a_lost_submit_that_stays_404_is_named_open_maybe(env, monkeypatch):
+    def lost(req):
+        env.venue.submits.append(req)
+        raise ConnectionError("reply lost")
+    monkeypatch.setattr(env.venue, "submit_order", lost)
+    t0 = env.time.t
+    assert env.run("--contract", C, "--send") == 3
+    t = _text(env)
+    coid = env.venue.submits[0].client_order_id
+    assert f"OPEN?: client id {coid}" in t and "UNCONFIRMED" in t
+    assert env.time.t - t0 >= probe.LATE_LANDING_S          # it waited ~30 s of wall clock first
+    assert "every probe order is terminal" not in t
+
+
+def test_a_definite_refusal_is_not_repolled(env, monkeypatch):
+    """A definite 4xx placed nothing: its 404 is a plain 'no order', no 30 s wait, no OPEN?."""
+    def refused(req):
+        env.venue.submits.append(req)
+        raise api_error(403, '{"code":40310000,"message":"options trading not enabled"}')
+    monkeypatch.setattr(env.venue, "submit_order", refused)
+    t0 = env.time.t
+    assert env.run("--contract", C, "--send") == 3
+    assert "OPEN?:" not in _text(env) and env.time.t - t0 < probe.LATE_LANDING_S
+
+
+def test_sending_is_recorded_before_the_submit(env, monkeypatch):
+    """(3) The record names the client id before the POST goes out (a SIGKILL mid-send still leaves it)."""
+    real = env.venue.submit_order
+
+    def check(req):
+        assert f"SENDING B1 first submit · client_order_id {req.client_order_id}" in _text(env)
+        monkeypatch.setattr(env.venue, "submit_order", real)
+        return real(req)
+    monkeypatch.setattr(env.venue, "submit_order", check)
+    assert env.run("--contract", C, "--send") == 0
+
+
+@pytest.mark.parametrize("sig,rc", [(signal.SIGTERM, 143), (signal.SIGHUP, 129)])
+def test_sigterm_and_sighup_reach_the_cleanup(env, monkeypatch, sig, rc):
+    real = env.venue.submit_order
+
+    def killed(req):
+        o = real(req)
+        if req.order_class == probe_order_class_mleg():
+            os.kill(os.getpid(), sig)                        # the SSH session drops mid step C
+        return o
+    monkeypatch.setattr(env.venue, "submit_order", killed)
+    before = signal.getsignal(sig)
+    assert env.run("--contract", C, "--vertical-long", L, "--vertical-short", S, "--send") == rc
+    assert env.venue.open_orders() == [] and len(env.venue.orders) == 2
+    t = _text(env)
+    assert f"INTERRUPTED ({signal.Signals(sig).name})" in t and "every probe order is terminal" in t
+    assert signal.getsignal(sig) == before                   # the handler is restored
+
+
+def probe_order_class_mleg():
+    return OrderClass.MLEG
+
+
+def test_a_mid_step_exception_keeps_the_step_block(env, monkeypatch):
+    """(4) B4 blows up: B's block, with B3's 422 status and body, is still in the record."""
+    def boom(self, **kw):
+        raise RuntimeError("broker exploded")
+    monkeypatch.setattr(probe.AlpacaPaperBroker, "submit_paper", boom)
+    assert env.run("--contract", C, "--send") == 3
+    t = _text(env)
+    b = t[t.index("· B · duplicate client_order_id"):t.index("· error ·")]
+    assert "status_code 422" in b and "client_order_id must be unique" in b
+    assert env.venue.open_orders() == []
+
+
+def test_an_unrecognised_status_is_not_terminal_and_differs(env):
+    """(5) A cancel leaves alpaca-py's pending_review: not terminal, named OPEN, behaviour 5 DIFFERS."""
+    env.venue.cancel_to = OrderStatus.PENDING_REVIEW
+    assert env.run("--contract", C, "--send") == 3
+    t = _text(env)
+    assert "behaviour 5 (status vocabulary): DIFFERS" in t and "UNRECOGNISED: pending_review" in t
+    (oid,) = env.venue.open_orders()
+    assert f"OPEN: CANCEL BY HAND IN THE PAPER DASHBOARD: {oid}" in t
+
+
+def test_a_long_raw_body_is_marked_not_cut_silently():
+    """(6)"""
+    body = "x" * (probe.MAX_BODY + 123)
+    assert probe.MAX_BODY >= 16384
+    assert probe._clip(body).endswith(" [truncated 123 bytes]") and probe._clip("short") == "short"
+    assert any("[truncated 123 bytes]" in ln for ln in probe._exc_lines(api_error(500, body)))
+
+
+def test_leg_lines_carry_fills():
+    leg = SimpleNamespace(symbol=L, side=OrderSide.BUY, position_intent=None, ratio_qty="1", status="filled",
+                          filled_qty="1", filled_avg_price="1.15")
+    (line,) = probe._leg_lines(SimpleNamespace(legs=[leg]))
+    assert "filled_qty 1" in line and "filled_avg_price '1.15'" in line
+
+
+def _register_keys() -> set[str]:
+    keys: set[str] = set()
+
+    def walk(n):
+        if isinstance(n, dict):
+            for k, v in n.items():
+                if probe.TICKER.match(k):
+                    keys.add(k)
+                walk(v)
+        elif isinstance(n, list):
+            for v in n:
+                walk(v)
+    walk(json.loads((REPO / "universe_register.json").read_text()))
+    return keys
+
+
+def test_every_register_key_is_refused():
+    """(7) The register keys its window names (admitted / excluded / near-miss): every one is a universe name."""
+    keys = _register_keys()
+    assert {"ATKR", "BKSY", "BNTX", "DNN", "EU", "SPIR", "STNG", "URG"} <= keys
+    for k in sorted(keys):
+        why = probe.name_refusal([f"{k}270115C00010000"], BASE_CONFIG)
+        assert why and "is in the universe" in why, k
+
+
+def test_a_contract_within_7_days_refuses(env):
+    """(8) The clock says Tue 12-15: a Fri 12-18 contract (3 DTE) and a 12-22 one (7 DTE) refuse; 12-23 runs."""
+    for c in ("IWM261218C00300000", "IWM261222C00300000"):
+        env.market._q[c] = (0.40, 0.45)
+        assert env.run("--contract", c, "--send") == 2
+        assert "needs ≥ 8" in _text(env)
+    env.market._q["IWM261223C00300000"] = (0.40, 0.45)
+    assert env.run("--contract", "IWM261223C00300000") == 0
+    assert env.venue.submits == []
+
+
+def test_a_vertical_leg_expiring_soon_refuses(env):
+    l7, s7 = "IWM261218C00290000", "IWM261218C00310000"
+    env.market._q.update({l7: (1.10, 1.20), s7: (0.50, 0.55)})
+    assert env.run("--contract", C, "--vertical-long", l7, "--vertical-short", s7, "--send") == 2
+    assert env.venue.submits == []
+
+
+@pytest.mark.parametrize("long_q,short_q,why", [
+    ((0.15, 0.30), (0.01, 0.02), "bid 0.15 < 0.20"),                    # the long leg's own bid floor
+    ((1.10, 1.20), (0.00, 0.05), "is not two-sided"),                   # the short leg has no bid
+    ((0.30, 0.35), (0.28, 0.32), "natural debit 0.07 < 0.10"),          # the existing natural-debit floor, pinned
+    ((0.30, 0.60), (0.25, 0.28), "natural bid 0.02 < 0.10"),            # debit 0.35 clears; the spread's bid doesn't
+])
+def test_the_vertical_price_floors_refuse(env, long_q, short_q, why):
+    env.market._q.update({L: long_q, S: short_q})
+    assert env.run("--contract", C, "--vertical-long", L, "--vertical-short", S, "--send") == 2
+    assert env.venue.submits == [] and why in _text(env)
+
+
+def test_poll_s_is_wall_clock_seconds(env, monkeypatch):
+    """(9) Each status read takes 5 s of wall clock: with --poll-s 1 a stuck cancel is read about once, not 2/s."""
+    env.venue.stuck_cancel = True
+    reads = []
+    real = env.venue.get_order_by_id
+
+    def slow(oid, filter=None):
+        reads.append(oid)
+        env.time.t += 5.0
+        return real(oid, filter=filter)
+    monkeypatch.setattr(env.venue, "get_order_by_id", slow)
+    t0 = env.time.t
+    assert env.run("--contract", C, "--send", poll="1") == 3
+    # B5's wait and the cleanup's: one read each past the 1 s deadline, plus the cleanup's first state read
+    assert len(reads) <= 4
+    assert env.time.t - t0 < 60
+
+
+def test_legs_on_the_by_coid_read_are_info_not_a_failure(env):
+    """(10) A by-client-id read that carries the legs is the benign direction."""
+    env.venue.legs_on_coid = True
+    assert env.run("--contract", C, "--vertical-long", L, "--vertical-short", S, "--send") == 0
+    t = _text(env)
+    assert "INFO: the by-client-id read CARRIES the legs" in t
+    assert "behaviour 3 (legs null by client id, present nested by id): CONFIRMED" in t
+
+
+def test_an_unreadable_venue_quantity_refuses(env):
+    env.venue.position_error = True
+    assert env.run("--contract", C, "--send") == 2
+    assert env.venue.submits == [] and "cannot be read" in _text(env)
+
+
+def test_a_filled_probe_order_is_reported_held(env):
+    """The post-run HELD check: an order that somehow filled leaves a contract the operator must close by hand."""
+    env.venue.fill_on_submit = True
+    assert env.run("--contract", C, "--send") == 3
+    t = _text(env)
+    assert f"HELD: the venue holds 1 of {C}" in t and "CLOSE BY HAND" in t
+
+
+def test_a_signal_during_the_post_leaves_the_client_id_uncertain(env, monkeypatch):
+    """(2)+(3) SIGHUP while the POST is in flight: no exception class says "refused", so the order may land late."""
+    real = env.venue.submit_order
+
+    def killed(req):
+        real(req)
+        env.venue.hidden[req.client_order_id] = 4
+        os.kill(os.getpid(), signal.SIGHUP)
+        raise AssertionError("the handler must have raised")
+    monkeypatch.setattr(env.venue, "submit_order", killed)
+    assert env.run("--contract", C, "--send") == 129
+    assert len(env.venue.orders) == 1 and env.venue.open_orders() == []
+    assert "its lost submit LANDED" in _text(env)
+
+
+def test_a_second_signal_does_not_abandon_the_cleanup(env, monkeypatch):
+    """A dropped session can deliver SIGHUP then SIGTERM: the second one, mid cleanup, is noted and ignored."""
+    real_submit, real_cancel = env.venue.submit_order, env.venue.cancel_order_by_id
+
+    def submit(req):
+        o = real_submit(req)
+        os.kill(os.getpid(), signal.SIGHUP)
+        return o
+
+    def cancel(oid):
+        os.kill(os.getpid(), signal.SIGTERM)
+        return real_cancel(oid)
+    monkeypatch.setattr(env.venue, "submit_order", submit)
+    monkeypatch.setattr(env.venue, "cancel_order_by_id", cancel)
+    assert env.run("--contract", C, "--send") == 129
+    assert env.venue.open_orders() == []
+    t = _text(env)
+    assert "SIGTERM received during the cleanup: ignored" in t and "every probe order is terminal" in t
