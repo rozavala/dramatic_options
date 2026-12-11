@@ -130,3 +130,13 @@ and #515, as of 2026-11-18; the stamps below were verified on the batch merge of
 - `council.repeat_probe` switched on (§10.12). It is a post-L1 unit with its own segment, 12-07 → 12-18.
 - The model refresh, only if its PR and the price checks are ready. It must land at the 12-07 L1 itself or after
   12-18: any `model_mix` change inside 12-07 → 12-18 stops the §10.12 probe's segment for good.
+
+## Staged for Mon 2027-01-04 (not yet in `runs`)
+
+Rows move into the table above, with their run ids, once the first run carrying them exists. Source:
+PREREG_THEMATIC_CONVEXITY §5 amendment 2026-12-09 (operator word 2026-12-08/09, option B), draft PR #576 on branch
+`protocol/backfill-per-week-2`, to merge on the 2027-01-02/03 weekend.
+- `frame_version`: `frame-a4f963302d10` → `frame-47b9101d0e23`, the backfill trigger ceiling 5 → 8 committed
+  (`empty_slots_min` 10 → 7; `per_week` stays 1). Cause: the amendment above; it segments the risk frame (entry path).
+  First carried by the first run after the deploy (likely the Sun 01-03 L0); first council L1 Mon 2027-01-04.
+  `model_mix["backfill"]` (`held_excluded_v1`) does not move.

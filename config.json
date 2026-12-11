@@ -68,9 +68,9 @@
     "per_name_fraction": 0.01,
     "max_open_positions": 15,
     "backfill": {
-      "_comment": "Ranked backfill — PREREG_THEMATIC_CONVEXITY §5 amendment 2026-11-03 (D1). ENABLED by a dated operator edit (see records/2026-11-03_backfill_enabling.md); this edit is the frame_version boundary. When the real book has held <= max_open_positions - empty_slots_min committed slots on every day of the trailing lookback_days, the L1 sends the top `candidates` ranked non-floor proposals (structural, conviction >= LOW) to the UNCHANGED gates after every above-floor name, and at most per_week backfill entries may open per trailing 7 days. Positions carry origin=backfill. Pre-stated stop: suspend when >= stop_min_aged backfill entries are >= stop_age_days old and their running premium-bled fraction exceeds the comparator's by > stop_excess_pp. Values below are the amendment's; changing any of them is its own dated edit.",
+      "_comment": "Ranked backfill — PREREG_THEMATIC_CONVEXITY §5 amendment 2026-11-03 (D1). ENABLED by a dated operator edit (see records/2026-11-03_backfill_enabling.md); this edit is the frame_version boundary. When the real book has held <= max_open_positions - empty_slots_min committed slots on every day of the trailing lookback_days, the L1 sends the top `candidates` ranked non-floor proposals (structural, conviction >= LOW) to the UNCHANGED gates after every above-floor name, and at most per_week backfill entries may open per trailing 7 days. Positions carry origin=backfill. Pre-stated stop: suspend when >= stop_min_aged backfill entries are >= stop_age_days old and their running premium-bled fraction exceeds the comparator's by > stop_excess_pp. Values below are the amendment's; changing any of them is its own dated edit. empty_slots_min 10 -> 7 (trigger ceiling 5 -> 8 committed): PREREG_THEMATIC_CONVEXITY §5 amendment 2026-12-09 (operator word; effective at the Mon 2027-01-04 L1), a frame_version boundary (frame-a4f963302d10 -> frame-47b9101d0e23); per_week stays 1, everything else unchanged.",
       "enabled": true,
-      "empty_slots_min": 10,
+      "empty_slots_min": 7,
       "lookback_days": 28,
       "per_week": 1,
       "candidates": 3,

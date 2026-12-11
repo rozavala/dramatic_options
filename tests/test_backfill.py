@@ -247,3 +247,32 @@ def test_the_backfill_stamp_rides_model_mix_only_while_on(convexity_db):
         orchestrator._stamp_council_health(convexity_db, run_id, cfg, FakeRouter(), catalysts=None)
         mix = json.loads(convexity_db.execute("SELECT model_mix FROM runs WHERE id=?", (run_id,)).fetchone()["model_mix"])
         assert mix.get("backfill") == want
+
+
+
+def test_ceiling_8_fires_at_6_committed_and_not_at_9(convexity_db):
+    # PREREG §5 amendment 2026-12-09 (option B): empty_slots_min 10 -> 7 lifts the trigger ceiling from 5 to 8.
+    old, new = backfill.settings(_cfg(empty_slots_min=10)), backfill.settings(_cfg(empty_slots_min=7))
+    for i in range(6):   # six held through the whole 28-day lookback, as the book has since 12-02
+        _pos(convexity_db, f"H{i}", NOW - timedelta(days=40))
+    assert backfill.trigger(convexity_db, old, max_open=15, now=NOW) == (False, "book not idle: peak 6 committed in 28d > 5")
+    assert backfill.trigger(convexity_db, new, max_open=15, now=NOW) == (True, "book idle: peak 6 committed in 28d ≤ 8")
+    for i in range(2):   # 8 committed: still at the ceiling
+        _pos(convexity_db, f"E{i}", NOW - timedelta(days=3))
+    assert backfill.trigger(convexity_db, new, max_open=15, now=NOW)[0] is True
+    _pos(convexity_db, "N9", NOW - timedelta(days=1))   # a ninth: over the ceiling
+    assert backfill.trigger(convexity_db, new, max_open=15, now=NOW) == (False, "book not idle: peak 9 committed in 28d > 8")
+
+
+def test_live_config_backfill_settings_and_frame_stamp():
+    # Pins the 2026-12-09 amendment's config edit (effective 2027-01-04) and the frame_version it stamps. A later
+    # frozen-frame edit must update the pinned stamp here and add its own segment-register row.
+    import config_loader
+
+    cfg = json.loads((Path(__file__).resolve().parent.parent / "config.json").read_text())
+    s = backfill.settings(cfg)
+    assert s is not None and (s.empty_slots_min, s.per_week) == (7, 1)
+    assert (s.lookback_days, s.candidates) == (28, 3)
+    assert (s.stop_min_aged, s.stop_age_days, s.stop_excess_pp) == (8, 90, 0.25)
+    assert cfg["convexity_book"]["max_open_positions"] == 15
+    assert config_loader.frame_version(cfg) == "frame-47b9101d0e23"
