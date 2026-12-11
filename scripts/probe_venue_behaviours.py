@@ -43,14 +43,15 @@ Safety (each refusal exits 2 and places nothing; every block, refusals included,
   * Every id is ``do-probe-…`` with a random suffix. The account is never listed. The probe cancels only venue ids
     it placed in this run (or resolved from its own client ids), through ``AlpacaPaperBroker.cancel_order``.
   * A ``SENDING <client id>`` line is appended to --out BEFORE every submit, so even a SIGKILL leaves the ids to check.
-  * Cleanup is in a ``finally`` (Ctrl-C, SIGTERM and SIGHUP all reach it): everything placed is cancelled and re-read
+  * Cleanup is in a ``finally`` (Ctrl-C, SIGTERM and SIGHUP all reach it; once it runs, SIGTERM and SIGHUP are ignored
+    but a Ctrl-C ABORTS it, the way out on a stalled venue, and names the unconfirmed ids): everything placed is cancelled and re-read
     until terminal. A client id whose submit failed without a definite 4xx is re-polled for ~30 s (a late-landing
     order is found and cancelled); a 404 that persists is printed ``OPEN?:`` with the client id. Anything not
     confirmed terminal is printed loudly as OPEN with its id (``CANCEL BY HAND IN THE PAPER DASHBOARD``), exit 3.
   * No journal: the probe opens no database.
 
 Exit codes: 0 every behaviour as #557 assumes and everything cleaned up; 2 refused (nothing placed); 3 a behaviour
-DIFFERS or was NOT OBSERVED, a duplicate was accepted, the mleg order was refused, or an order is not confirmed
+DIFFERS or was NOT OBSERVED (step C not asked for is not a failure), a duplicate was accepted, the mleg order was refused, or an order is not confirmed
 terminal; 130 Ctrl-C, 143 SIGTERM, 129 SIGHUP (each after the cleanup).
 
 Run (drill plan §3.7; DEV's checkout, the scrubbed paper-only env of §3.1, 10:05–10:25 ET):
@@ -93,6 +94,18 @@ DUPLICATE_MESSAGE = broker_mod._DUPLICATE_COID_MESSAGE
 OCC = re.compile(r"^[A-Z][A-Z0-9]{0,5}\d{6}[CP]\d{8}$")
 TICKER = re.compile(r"^[A-Z][A-Z0-9.]{0,9}$")
 MAX_BODY = 16384               # raw body cap; a longer body is marked, never cut silently
+
+
+# Every behaviour the summary reports, one line each, in this order.
+BEHAVIOURS = {
+    "1": "duplicate client_order_id refused",
+    "1b": "the broker adopts the original, no new order",
+    "1c": "an ended order's client_order_id stays unique",
+    "2": "404 for an absent client_order_id",
+    "3": "legs null by client id, present nested by id",
+    "4": "visible within the grace; proxy",
+    "5": "status vocabulary",
+}
 
 
 class Refused(Exception):
@@ -266,6 +279,16 @@ def _terminal(st: str | None) -> bool:
     return st is not None and (st.lower() == "filled" or st.lower() in broker_mod._ENDED)
 
 
+def _answered(e: Exception | None) -> bool:
+    """The venue ANSWERED with a 4xx. A timeout, a dropped connection or a 5xx observed nothing."""
+    status = None if e is None else broker_mod._api_status(e)
+    return status is not None and 400 <= status < 500
+
+
+def _cents(x: float) -> int:
+    return round(x * 100)
+
+
 def _ended(st: str | None) -> bool:
     return st is not None and st.lower() in broker_mod._ENDED
 
@@ -308,6 +331,15 @@ def header(step: str, mode: str, now: datetime | None = None) -> str:
             f"{now.astimezone(UTC):%Y-%m-%dT%H:%M:%SZ} · {mode}")
 
 
+def _note(text: str, out: str | None) -> None:
+    """``_emit`` for a line that must never raise into the cleanup (a signal handler's write can: print() is not
+    re-entrant)."""
+    try:
+        _emit(text, out)
+    except Exception:  # noqa: BLE001 — the cleanup matters more than this line
+        pass
+
+
 def _emit(text: str, out: str | None) -> None:
     """The record first, the terminal second: a dropped SSH session (SIGHUP, then EIO on stdout) never costs a line
     of the record."""
@@ -334,7 +366,7 @@ class Probe:
         self.coids_sent: list[str] = []      # every client id a submit was attempted under (resolved at cleanup)
         self.uncertain: set[str] = set()     # client ids whose submit failed without a definite 4xx (may land late)
         self.contracts: list[str] = []
-        self.verdicts: list[str] = []
+        self.verdicts: dict[str, str] = {}   # one line per behaviour (BEHAVIOURS' keys)
         self.statuses: list[str] = []        # every order status string seen (behaviour 5)
         self.failed = False                  # any DIFFERS / NOT OBSERVED / accepted duplicate / refused probe order
         self.stop_sending = False
@@ -356,8 +388,8 @@ class Probe:
     def verdict(self, behaviour: str, ok: bool | None, what: str) -> str:
         """CONFIRMED (ok), DIFFERS (not ok) or NOT OBSERVED (None). Only CONFIRMED leaves the exit code at 0."""
         word = "CONFIRMED" if ok else ("NOT OBSERVED" if ok is None else "DIFFERS")
-        line = f"behaviour {behaviour}: {word}: {what}"
-        self.verdicts.append(line)
+        line = f"behaviour {behaviour} ({BEHAVIOURS[behaviour]}): {word}: {what}"
+        self.verdicts[behaviour] = line
         if not ok:
             self.failed = True
         return line
@@ -468,13 +500,13 @@ class Probe:
                 lines.append(f"broker.order_status({coid}) → {st}")
                 ok = (getattr(e, "status_code", None) == 404 and nf and isinstance(st, dict)
                       and st.get("state") == "not_found")
-                lines.append(self.verdict("2 (404 for an absent client_order_id)", ok,
+                lines.append(self.verdict("2", ok if _answered(e) else None,
                                           "APIError 404 → order_status not_found" if ok else
                                           f"status {getattr(e, 'status_code', None)}, _not_found {nf}, "
                                           f"order_status {st}"))
             else:
                 lines.append(f"ANSWERED 200: {_order_line(o)}")
-                lines.append(self.verdict("2 (404 for an absent client_order_id)", False,
+                lines.append(self.verdict("2", False,
                                           "the venue answered an id never used (not a 404)"))
         finally:
             self.emit("A · 404 for an absent client_order_id (read only)", lines, mark, mode="READ-ONLY")
@@ -494,32 +526,36 @@ class Probe:
         if o1 is None:
             if self.send and err is not None:
                 self.failed = True
-                lines.append("B stops: the first single-leg order was not accepted (recorded above)")
+                if not broker_mod._definite_refusal(err):
+                    self.stop_sending = True      # it may be live: like an unconfirmed cancel, nothing follows it
+                lines.append("B stops: the first single-leg order was "
+                             + ("refused" if broker_mod._definite_refusal(err) else "not confirmed: OUTCOME UNKNOWN")
+                             + " (recorded above)")
             return
         oid1 = str(o1.id)
 
         found, ms, last = self.read_by_coid(c1)
         if found is None:
             lines.append(f"B2 read back by client id: NOT VISIBLE within the poll ({last})")
-            lines.append(self.verdict("4 (visible within the grace; proxy)", False, "not visible within the poll"))
+            lines.append(self.verdict("4", False if _answered(last) else None, "not visible within the poll"))
         else:
             st = _v(getattr(found, "status", None))
             lines.append(f"B2 read back by client id after {ms:.0f} ms: {_order_line(found)}")
             lines.append(f"  status {st!r}: {classify_status(st)}")
-            lines.append(self.verdict("4 (visible within the grace; proxy)", ms < GRACE_S * 1000,
+            lines.append(self.verdict("4", ms < GRACE_S * 1000,
                                       f"visible {ms:.0f} ms after the POST returned (grace {GRACE_S} s)"))
 
         dup, err = self.submit(single_request(contract, c1), c1, lines, "B3 identical request again (raw client)")
         if dup is not None:
             lines.append(f"COID NOT UNIQUE: #557's assumption fails — the venue accepted a second order {dup.id} "
                          "under the same client_order_id; cancelling it now")
-            lines.append(self.verdict("1 (duplicate client_order_id refused)", False, "the duplicate was ACCEPTED"))
+            lines.append(self.verdict("1", False, "the duplicate was ACCEPTED"))
             self.stop_sending = True
             self._cancel_now(str(dup.id), lines)
         elif err is not None:
             is_dup, definite = broker_mod._duplicate_client_order_id(err), broker_mod._definite_refusal(err)
             lines.append(f"broker._duplicate_client_order_id(e) → {is_dup} · broker._definite_refusal(e) → {definite}")
-            lines.append(self.verdict("1 (duplicate client_order_id refused)", is_dup,
+            lines.append(self.verdict("1", is_dup if _answered(err) else None,
                                       f"4xx with message {DUPLICATE_MESSAGE!r}" if is_dup else
                                       f"status {getattr(err, 'status_code', None)}, body {_clip(err)[:300]!r}"))
 
@@ -534,7 +570,7 @@ class Probe:
             if fill.order_id and fill.order_id != oid1 and not str(fill.order_id).startswith(PROBE_PREFIX):
                 self.placed.add(str(fill.order_id))    # a NEW order: cancel it with the rest
             adopted = (fill.pending and not fill.unknown and fill.order_id == oid1 and fill.found_order_id == oid1)
-            lines.append(self.verdict("1b (the broker adopts the original, no new order)", adopted,
+            lines.append(self.verdict("1b", None if fill.unknown else adopted,
                                       f"pending Fill adopting {oid1}" if adopted else
                                       "the broker did not adopt the resting original"))
 
@@ -545,14 +581,14 @@ class Probe:
             # B6 asks what the venue does with an ENDED order's id. Sent while the order may still be live, a refusal
             # would only re-observe B3 and read as a false "1c CONFIRMED".
             lines.append(f"B6 NOT SENT: {oid1} is not confirmed ended ({seen[-1] if seen else 'no read'})")
-            lines.append(self.verdict("1c (an ended order's client_order_id stays unique)", None,
+            lines.append(self.verdict("1c", None,
                                       f"the cancel of {oid1} was not confirmed ended, so the reuse was not tried"))
             return
         after, err = self.submit(single_request(contract, c1), c1, lines, "B6 same id after the cancel (raw client)")
         if after is not None:
             lines.append(f"COID NOT UNIQUE AFTER CANCEL: the venue accepted {after.id} under the cancelled order's "
                          "client_order_id; cancelling it now")
-            lines.append(self.verdict("1c (an ended order's client_order_id stays unique)", False,
+            lines.append(self.verdict("1c", False,
                                       "a reused id was ACCEPTED after the cancel"))
             self.stop_sending = True
             self._cancel_now(str(after.id), lines)
@@ -560,9 +596,10 @@ class Probe:
             is_dup = broker_mod._duplicate_client_order_id(err)
             lines.append(f"broker._duplicate_client_order_id(e) → {is_dup} · broker._definite_refusal(e) → "
                          f"{broker_mod._definite_refusal(err)}")
-            lines.append(self.verdict("1c (an ended order's client_order_id stays unique)", is_dup,
+            lines.append(self.verdict("1c", is_dup if _answered(err) else None,
                                       "refused as a duplicate" if is_dup else
-                                      f"refused, but not as the duplicate (status {getattr(err, 'status_code', None)})"))
+                                      f"refused, but not as the duplicate (status {err.status_code})"
+                                      if _answered(err) else f"no answer from the venue ({type(err).__name__})"))
 
     def step_c(self, long_symbol: str, short_symbol: str) -> None:
         mark, lines = self.tap.mark(), []
@@ -579,8 +616,12 @@ class Probe:
         if o is None:
             if self.send and err is not None:
                 self.failed = True
-                lines.append("MLEG REFUSED (recorded verbatim above): this also answers the paper options approval "
-                             "level for #463; behaviour 3 not observed")
+                if broker_mod._definite_refusal(err):
+                    lines.append("MLEG REFUSED (a definite 4xx, recorded verbatim above): this also answers the paper "
+                                 "options approval level for #463; behaviour 3 not observed")
+                else:
+                    lines.append("MLEG OUTCOME UNKNOWN: no definite answer from the venue, so this says nothing about "
+                                 "multi-leg approval; the cleanup re-polls the client id")
             return
         oid = str(o.id)
         by_coid, ms, last = self.read_by_coid(c2)
@@ -600,7 +641,7 @@ class Probe:
         ok = by_coid is not None and mismatch is None
         legs_word = ("unread" if by_coid is None else
                      "null by client id" if not getattr(by_coid, "legs", None) else "present by client id (INFO)")
-        lines.append(self.verdict("3 (legs null by client id, present nested by id)", ok,
+        lines.append(self.verdict("3", ok if by_coid is not None and nested is not None else None,
                                   f"legs {legs_word}; both legs nested, matching" if ok else
                                   f"by-client-id legs {legs_word}; nested mismatch {mismatch!r}"))
         seen = self._cancel_now(oid, lines)
@@ -636,16 +677,31 @@ class Probe:
         seen = self.wait_terminal(oid)
         lines.append(f"cancel {oid} → " + " → ".join(seen) + ("" if _terminal(seen[-1] if seen else None)
                                                              else "  (NOT CONFIRMED TERMINAL)"))
+        if not _ended(seen[-1] if seen else None):
+            self.stop_sending = True      # still live, unreadable, or FILLED: nothing more is sent after it
         return seen
+
+    def missing_verdicts(self, *, vertical: bool) -> None:
+        """One line per behaviour in the summary: whatever was never reached is NOT OBSERVED (a failure, unless step C
+        was simply not asked for)."""
+        for b in BEHAVIOURS:
+            if b in self.verdicts:
+                continue
+            failed = self.failed
+            if b == "3" and not vertical:
+                self.verdict(b, None, "step C was not requested")
+                self.failed = failed
+            else:
+                self.verdict(b, None, "the run never reached it (see the steps above)")
 
     def status_verdict(self) -> None:
         """Behaviour 5: every status string seen is one ``broker._LIVE`` / ``_ENDED`` (or ``filled``) knows."""
         seen = list(dict.fromkeys(s.lower() for s in self.statuses))
         odd = [s for s in seen if classify_status(s).startswith("UNRECOGNISED")]
         if not seen:
-            self.verdict("5 (status vocabulary)", None, "no order status was read")
+            self.verdict("5", None, "no order status was read")
         else:
-            self.verdict("5 (status vocabulary)", not odd,
+            self.verdict("5", not odd,
                          "seen: " + ", ".join(f"{s} ({classify_status(s)})" for s in seen)
                          + (f"; UNRECOGNISED: {', '.join(odd)}" if odd else ""))
 
@@ -653,6 +709,8 @@ class Probe:
     def cleanup(self) -> list[str]:
         """Cancel everything this run placed and confirm each is terminal. Returns the ids NOT confirmed."""
         self.cleaning = True
+        _note("CLEANUP starting: cancelling what this run placed. Ctrl-C ABORTS it (the way out on a stalled venue; the "
+              "unconfirmed ids are then printed); SIGTERM and SIGHUP are ignored until it finishes.", self.out)
         mark, lines, unresolved, maybe = self.tap.mark(), [], [], []
         try:
             for coid in dict.fromkeys(self.coids_sent):
@@ -661,7 +719,8 @@ class Probe:
                 if o is not None:
                     self.placed.add(str(o.id))
                     if coid in self.uncertain:
-                        lines.append(f"client id {coid}: its lost submit LANDED as {o.id}; cancelling it")
+                        lines.append(f"client id {coid}: a submit under it got no definite answer; the id resolves to "
+                                     f"venue order {o.id} (the lookup cannot tell which send placed it)")
                 elif err is not None and not broker_mod._not_found(err):
                     unresolved.append(coid)
                     lines.append(f"client id {coid}: lookup FAILED ({err}); its order cannot be confirmed")
@@ -735,10 +794,10 @@ def _venue_and_quote_refusal(broker, market, contracts: list[str], vertical: tup
         if sb < MIN_SHORT_BID or sa <= sb:
             return (f"REFUSED: the short leg {vertical[1]} is not two-sided (bid {sb:.2f} / ask {sa:.2f}; bid must be "
                     f"≥ {MIN_SHORT_BID:.2f}) (fail-closed).")
-        if la - sb < MIN_NET_DEBIT:
+        if _cents(la) - _cents(sb) < _cents(MIN_NET_DEBIT):   # cents: 0.35 - 0.25 < 0.10 in floats
             return (f"REFUSED: the vertical's natural debit {la - sb:.2f} < {MIN_NET_DEBIT:.2f}; a NET LIMIT "
                     f"{PROBE_LIMIT} must be far below it (fail-closed).")
-        if lb - sa < MIN_NET_DEBIT:
+        if _cents(lb) - _cents(sa) < _cents(MIN_NET_DEBIT):
             return (f"REFUSED: the vertical's natural bid {lb - sa:.2f} < {MIN_NET_DEBIT:.2f}; a NET LIMIT "
                     f"{PROBE_LIMIT} must be far below even the spread's bid (fail-closed).")
     return None
@@ -831,58 +890,66 @@ def main(argv=None, *, config: dict | None = None, market=None, credentials: tup
 
     def on_signal(signum, frame):  # noqa: ANN001
         if probe.cleaning:     # never abandon the cleanup half-way: note it and carry on
-            _emit(f"{signal.Signals(signum).name} received during the cleanup: ignored until it finishes", out)
+            _note(f"{signal.Signals(signum).name} received during the cleanup: ignored until it finishes", out)
             return
         probe.cleaning = True  # a second signal (SIGHUP then SIGTERM) must not interrupt what this one starts
         raise Terminated(signum)
     saved = {s: signal.signal(s, on_signal) for s in (signal.SIGTERM, signal.SIGHUP)}
     try:
-        probe.step_a()
-        if args.read_coid:
-            probe.read_coid(args.read_coid)
-        if not args.send:
-            plan = [f"B: BUY {PROBE_QTY}x {args.contract} LIMIT {PROBE_LIMIT:.2f} DAY under do-probe-dup-…; the same "
-                    "id again (raw), again (AlpacaPaperBroker), cancel, once more after the cancel, cancel"]
-            if vertical:
-                plan.append(f"C: mleg BUY +{vertical[0]}/-{vertical[1]} NET LIMIT {PROBE_LIMIT:.2f} DAY under "
-                            "do-probe-mleg-…; by-client-id read, nested by-id read, cancel")
-            plan += [f"budget ${args.budget:.2f} (worst case $1 an order); venue quantity 0 for "
-                     + ", ".join(contracts), "re-run with --send (operator's go) to place them"]
-            probe.emit("plan", plan)
-        else:
-            probe.step_b(args.contract)
-            if vertical and not probe.stop_sending:
-                probe.step_c(*vertical)
+        try:
+            probe.step_a()
+            if args.read_coid:
+                probe.read_coid(args.read_coid)
+            if not args.send:
+                plan = [f"B: BUY {PROBE_QTY}x {args.contract} LIMIT {PROBE_LIMIT:.2f} DAY under do-probe-dup-…; the same "
+                        "id again (raw), again (AlpacaPaperBroker), cancel, once more after the cancel, cancel"]
+                if vertical:
+                    plan.append(f"C: mleg BUY +{vertical[0]}/-{vertical[1]} NET LIMIT {PROBE_LIMIT:.2f} DAY under "
+                                "do-probe-mleg-…; by-client-id read, nested by-id read, cancel")
+                plan += [f"budget ${args.budget:.2f} (worst case $1 an order); venue quantity 0 for "
+                         + ", ".join(contracts), "re-run with --send (operator's go) to place them"]
+                probe.emit("plan", plan)
+            else:
+                probe.step_b(args.contract)
+                if vertical:
+                    probe.step_c(*vertical)    # submit() sends nothing once stop_sending is set, and records that
+        except KeyboardInterrupt:
+            rc = 130
+            probe.emit("interrupted", ["INTERRUPTED (Ctrl-C): the cleanup below cancels what was placed"])
+        except Terminated as t:
+            rc = 128 + t.signum
+            probe.emit("interrupted", [f"INTERRUPTED ({t}): the cleanup below cancels what was placed"])
+        except Exception as e:  # noqa: BLE001 — record it; the cleanup still runs
+            probe.failed = True
+            probe.emit("error", [f"UNEXPECTED {type(e).__name__}: {e}; the cleanup below cancels what was placed"])
+        finally:
+            probe.cleaning = True
+            try:
+                if args.send:
+                    try:
+                        bad = probe.cleanup()
+                    except BaseException as e:  # noqa: BLE001 — never lose the loud line
+                        if isinstance(e, KeyboardInterrupt):
+                            rc = 130
+                        bad = sorted(probe.placed) + list(dict.fromkeys(probe.coids_sent))
+                        _emit(header("cleanup", "FAILED") + f"\n\n- cleanup raised {type(e).__name__}: {e}\n- OPEN: "
+                              "CANCEL BY HAND IN THE PAPER DASHBOARD (unconfirmed): " + ", ".join(bad) + "\n", out)
+                    if bad:
+                        probe.failed = True
+            finally:
+                probe.tap.close()
+                for s, h in saved.items():
+                    signal.signal(s, h)
+    except Terminated as t:      # a signal landed inside an except handler above; the cleanup has run
+        rc = 128 + t.signum
     except KeyboardInterrupt:
         rc = 130
-        probe.emit("interrupted", ["INTERRUPTED (Ctrl-C): the cleanup below cancels what was placed"])
-    except Terminated as t:
-        rc = 128 + t.signum
-        probe.emit("interrupted", [f"INTERRUPTED ({t}): the cleanup below cancels what was placed"])
-    except Exception as e:  # noqa: BLE001 — record it; the cleanup still runs
-        probe.failed = True
-        probe.emit("error", [f"UNEXPECTED {type(e).__name__}: {e}; the cleanup below cancels what was placed"])
-    finally:
-        probe.cleaning = True
-        try:
-            if args.send:
-                try:
-                    bad = probe.cleanup()
-                except BaseException as e:  # noqa: BLE001 — never lose the loud line
-                    bad = sorted(probe.placed) + list(dict.fromkeys(probe.coids_sent))
-                    _emit(header("cleanup", "FAILED") + f"\n\n- cleanup raised {type(e).__name__}: {e}\n- OPEN: "
-                          "CANCEL BY HAND IN THE PAPER DASHBOARD (unconfirmed): " + ", ".join(bad) + "\n", out)
-                if bad:
-                    probe.failed = True
-        finally:
-            probe.tap.close()
-            for s, h in saved.items():
-                signal.signal(s, h)
     if args.send:
         probe.status_verdict()
+        probe.missing_verdicts(vertical=vertical is not None)
     if rc == 0:
         rc = 3 if probe.failed else 0
-    probe.emit("summary", [*probe.verdicts, f"premium budgeted ${probe.spent:.2f} of ${args.budget:.2f}",
+    probe.emit("summary", [*(probe.verdicts[b] for b in BEHAVIOURS if b in probe.verdicts), f"premium budgeted ${probe.spent:.2f} of ${args.budget:.2f}",
                            f"exit code {rc}"])
     return rc
 

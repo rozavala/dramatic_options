@@ -471,7 +471,7 @@ def test_a_late_landing_lost_submit_is_found_by_the_repoll_and_cancelled(env, mo
     assert env.run("--contract", C, "--send") == 3
     assert len(env.venue.orders) == 1 and env.venue.open_orders() == []
     t = _text(env)
-    assert "its lost submit LANDED" in t and "OPEN?:" not in t
+    assert "cannot tell which send placed it" in t and "OPEN?:" not in t
 
 
 def test_a_lost_submit_that_stays_404_is_named_open_maybe(env, monkeypatch):
@@ -678,7 +678,7 @@ def test_a_signal_during_the_post_leaves_the_client_id_uncertain(env, monkeypatc
     monkeypatch.setattr(env.venue, "submit_order", killed)
     assert env.run("--contract", C, "--send") == 129
     assert len(env.venue.orders) == 1 and env.venue.open_orders() == []
-    assert "its lost submit LANDED" in _text(env)
+    assert "cannot tell which send placed it" in _text(env)
 
 
 def test_a_second_signal_does_not_abandon_the_cleanup(env, monkeypatch):
@@ -699,3 +699,165 @@ def test_a_second_signal_does_not_abandon_the_cleanup(env, monkeypatch):
     assert env.venue.open_orders() == []
     t = _text(env)
     assert "SIGTERM received during the cleanup: ignored" in t and "every probe order is terminal" in t
+
+
+# ── round 2 of the review: each failing on c3c4ce5 ───────────────────────────────────────────────
+
+VERT = ("--vertical-long", L, "--vertical-short", S)
+BEHAVIOURS = ("1 ", "1b ", "1c ", "2 ", "3 ", "4 ", "5 ")
+
+
+def _summary(env) -> list[str]:
+    """The last run's summary block, behaviour lines only."""
+    return [ln for ln in _text(env).split("· summary ·")[-1].splitlines() if ln.startswith("- behaviour ")]
+
+
+def _line(env, behaviour: str) -> str:
+    (ln,) = [x for x in _summary(env) if x.startswith(f"- behaviour {behaviour} ")]
+    return ln
+
+
+def _raise_on(env, monkeypatch, nth: int, exc=None):
+    """The nth submit fails in transport; nothing is placed by it."""
+    real, n = env.venue.submit_order, []
+
+    def submit(req):
+        n.append(1)
+        if len(n) == nth:
+            raise exc or ConnectionError("no answer")
+        return real(req)
+    monkeypatch.setattr(env.venue, "submit_order", submit)
+
+
+@pytest.mark.parametrize("knob,value", [("cancel_to", OrderStatus.PENDING_CANCEL), ("fill_on_submit", True)])
+def test_no_mleg_order_after_a_cancel_that_is_not_confirmed(env, knob, value):
+    """(1) An order the probe could not confirm cancelled (or that filled): step C sends nothing."""
+    setattr(env.venue, knob, value)
+    assert env.run("--contract", C, *VERT, "--send") == 3
+    assert not any(r.order_class == OrderClass.MLEG for r in env.venue.submits)
+    assert "C1 mleg submit: NOT SENT" in _text(env) and "NOT OBSERVED" in _line(env, "3")
+
+
+def test_an_mleg_timeout_is_not_called_a_refusal(env, monkeypatch):
+    """(2a)"""
+    _raise_on(env, monkeypatch, 5)
+    assert env.run("--contract", C, *VERT, "--send") == 3
+    t = _text(env)
+    assert "MLEG REFUSED" not in t and "#463" not in t and "MLEG OUTCOME UNKNOWN" in t
+
+
+def test_a_failed_resend_is_not_said_to_have_landed(env, monkeypatch):
+    """(2b) B6's re-send never arrived; its id resolves to B1's order."""
+    _raise_on(env, monkeypatch, 4)
+    assert env.run("--contract", C, "--send") == 3
+    t, (oid,) = _text(env), env.venue.orders
+    assert "LANDED" not in t and f"resolves to venue order {oid}" in t and "cannot tell which send placed it" in t
+
+
+@pytest.mark.parametrize("nth,behaviour", [(2, "1"), (4, "1c")])
+@pytest.mark.parametrize("exc", [None, api_error(503, "upstream")])
+def test_a_transport_failure_on_a_resend_is_not_observed(env, monkeypatch, nth, behaviour, exc):
+    """(2c) B3 / B6 got no answer about the id: nothing was observed, so nothing differs."""
+    _raise_on(env, monkeypatch, nth, exc)
+    assert env.run("--contract", C, "--send") == 3
+    assert "NOT OBSERVED" in _line(env, behaviour)
+
+
+def test_a_transport_failure_on_a_read_is_not_observed(env, monkeypatch):
+    """(2c, the same shape on the reads) A, B2 and C2 time out: 2, 4 and 3 were not observed."""
+    def dead(coid):
+        raise ConnectionError("no answer")
+    monkeypatch.setattr(env.venue, "get_order_by_client_id", dead)
+    assert env.run("--contract", C, *VERT, "--send") == 3
+    for b in ("2", "3", "4"):
+        assert "NOT OBSERVED" in _line(env, b)
+
+
+@pytest.mark.parametrize("nth,exc,reached", [
+    (1, None, {"2 "}),                                                # B1 unknown: it may be live, so no step C
+    (1, api_error(403, '{"code":1,"message":"no"}'), {"2 ", "3 ", "5 "}),    # B1 refused: step C still runs
+    (5, None, {"1 ", "1b ", "1c ", "2 ", "4 ", "5 "}),                # C1 unknown
+])
+def test_the_summary_has_one_line_per_behaviour(env, monkeypatch, nth, exc, reached):
+    """(3) B1 (then C1) fails: every behaviour never reached says NOT OBSERVED."""
+    _raise_on(env, monkeypatch, nth, exc)
+    assert env.run("--contract", C, *VERT, "--send") == 3
+    lines = _summary(env)
+    assert len(lines) == len(BEHAVIOURS)
+    for b in BEHAVIOURS:
+        (ln,) = [x for x in lines if x.startswith(f"- behaviour {b}")]
+        assert ("NOT OBSERVED" in ln) == (b not in reached), ln
+
+
+def test_a_run_without_the_vertical_still_exits_0(env):
+    """(3) Behaviour 3 was not asked for: the summary says so, and that is not a failure."""
+    assert env.run("--contract", C, "--send") == 0
+    assert len(_summary(env)) == len(BEHAVIOURS)
+    assert "NOT OBSERVED: step C was not requested" in _line(env, "3")
+
+
+@pytest.mark.parametrize("first,block,rc", [(KeyboardInterrupt, "interrupted", 143), (ValueError, "error", 143)])
+def test_a_signal_inside_the_except_handler_still_ends_in_the_summary(env, monkeypatch, first, block, rc):
+    """(4) SIGTERM while the interrupted / error block is being written."""
+    real = probe.Probe.emit
+
+    def step_c(self, *a):
+        raise first("first")
+
+    def emit(self, step, *a, **k):
+        if step == block:
+            os.kill(os.getpid(), signal.SIGTERM)
+        return real(self, step, *a, **k)
+    monkeypatch.setattr(probe.Probe, "step_c", step_c)
+    monkeypatch.setattr(probe.Probe, "emit", emit)
+    assert env.run("--contract", C, *VERT, "--send") == rc
+    assert env.venue.open_orders() == [] and f"exit code {rc}" in _text(env)
+
+
+def test_the_ignored_signal_note_never_raises_into_the_cleanup(env, monkeypatch):
+    """(5) print() is not re-entrant: a signal landing inside one makes the handler's own write raise."""
+    real_emit, real_cancel = probe._emit, env.venue.cancel_order_by_id
+
+    def emit(text, out):
+        if "ignored until it finishes" in text:
+            raise RuntimeError("reentrant call")
+        return real_emit(text, out)
+
+    def cancel(oid):
+        os.kill(os.getpid(), signal.SIGTERM)
+        return real_cancel(oid)
+
+    def step_b(self, contract):
+        self.submit(probe.single_request(contract, "do-probe-x"), "do-probe-x", [], "B1")
+        raise ValueError("stop")
+    monkeypatch.setattr(probe, "_emit", emit)
+    monkeypatch.setattr(probe.Probe, "step_b", step_b)
+    monkeypatch.setattr(env.venue, "cancel_order_by_id", cancel)
+    assert env.run("--contract", C, "--send") == 3
+    t = _text(env)
+    assert env.venue.open_orders() == []
+    assert "reentrant" not in t and "every probe order is terminal" in t
+
+
+def test_the_net_floors_are_compared_in_cents(env):
+    """(6) 0.35 − 0.25 is 0.09999… in floats: exactly 0.10 clears both floors."""
+    env.market._q.update({L: (0.35, 0.40), S: (0.22, 0.25)})         # natural bid exactly 0.10
+    assert env.run("--contract", C, *VERT) == 0
+    env.market._q.update({L: (0.30, 0.35), S: (0.25, 0.28)})         # natural debit exactly 0.10, bid 0.02
+    assert env.run("--contract", C, *VERT) == 2
+    assert "natural bid 0.02" in _text(env) and "natural debit" not in _text(env)
+
+
+def test_ctrl_c_aborts_the_cleanup_and_the_record_says_so_first(env, monkeypatch):
+    """(7) The way out on a stalled venue: announced when the cleanup starts, exit 130, the ids named OPEN."""
+    cancels = []
+
+    def stalled(oid):
+        cancels.append(oid)
+        if len(cancels) == 2:                                        # B5's, then the cleanup's
+            assert "CLEANUP starting" in _text(env) and "Ctrl-C ABORTS it" in _text(env)
+            raise KeyboardInterrupt
+    monkeypatch.setattr(env.venue, "cancel_order_by_id", stalled)
+    assert env.run("--contract", C, "--send") == 130
+    t, (oid,) = _text(env), env.venue.open_orders()
+    assert "CANCEL BY HAND IN THE PAPER DASHBOARD (unconfirmed): " + oid in t and "exit code 130" in t
