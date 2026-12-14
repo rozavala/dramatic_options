@@ -112,9 +112,47 @@ order, and the KILL path holds a live order as `wrong_venue` instead of cancelli
 - the marker is a regular file (not a symlink), owned by root, not group- or other-writable, readable, in a
   directory that is root-owned, not a symlink and not group- or other-writable; it holds exactly one line (trailing
   whitespace allowed) equal to `ENV_NAME`, and no further non-empty line;
+- the **box identity file** `/etc/dramatic-options/box` passes the same file rules and its one line equals
+  `ENV_NAME` (so it says `PROD`). See "The box identity file" below;
 - the `.env` already says armed: `PAPER=false`, `LIVE_TRADING_ENABLED=true`, `FORWARD_ENABLED=true`, none assigned
   twice with different values (`export KEY=` lines count). A value is read with only surrounding whitespace and one
   pair of matching quotes stripped, so `tr ue` or `t"r"ue` is never `true`.
+
+**The box identity file (once per box).** `ENV_NAME`, and the units' `DRAMATIC_ENV=` rendered from it, are the
+deploy's: the deploy user controls them. On their own they cannot say which box this is: a PROD marker copied to
+DEV, with `ENV_NAME=PROD` given there, would otherwise arm DEV. Which box this is, is a root-owned fact the operator
+writes once per box, by hand:
+
+```
+/etc/dramatic-options/box      exactly one line: PROD on the PROD box, DEV on the DEV box
+```
+
+```
+# On PROD:
+sudo install -d -o root -g root -m 0755 /etc/dramatic-options
+echo PROD | sudo tee /etc/dramatic-options/box >/dev/null
+sudo chown root:root /etc/dramatic-options/box && sudo chmod 0644 /etc/dramatic-options/box
+
+# On DEV:
+sudo install -d -o root -g root -m 0755 /etc/dramatic-options
+echo DEV | sudo tee /etc/dramatic-options/box >/dev/null
+sudo chown root:root /etc/dramatic-options/box && sudo chmod 0644 /etc/dramatic-options/box
+
+# Audit (either box). Expect: "root root 644 regular file" and the box's own name, and the directory
+# "root root 755 directory". Nothing else in the file.
+stat -c '%U %G %a %F' /etc/dramatic-options/box /etc/dramatic-options
+cat -A /etc/dramatic-options/box     # PROD$  (or DEV$): one line, no other characters
+```
+
+It is read **only when a marker is present** (by `scripts/live_arming.sh` as the deploy user, and by the deployctl
+helper as root when it installs a `--live` unit). An unarmed box needs no box file and renders exactly as before,
+so it can be written on either box at any time. `--live` is rendered and installed only when the box file is a
+regular file (not a symlink), owned by root, not group- or other-writable, other-readable (`o+r`), in a root-owned
+directory that is not a symlink, not group- or other-writable and other-searchable (`o+x`), and holds exactly one
+line (trailing whitespace allowed) equal to `ENV_NAME`. Anything else (absent, unreadable, wrong owner or mode,
+symlink, extra content, `DEV`, a mismatch) renders no `--live`, and the deploy log says which. The marker names the
+env it arms (`PROD`), so an armed box has three agreeing facts: the marker, the box file and `ENV_NAME`. The box
+file is identity, not arming: it stays in place when the box is disarmed. Nothing in this repo writes it.
 
 **Guards around an armed box.**
 - **The deploy must name the env.** When a marker exists, `deploy.sh` aborts before it takes the lock or touches
@@ -155,7 +193,7 @@ still refuses the legacy names; every other trading env keeps the paper-pair rul
 4. PROD `.env` (operator edit): the live pair, no paper or legacy names; `PAPER=false`, `LIVE_TRADING_ENABLED=true`,
    `FORWARD_ENABLED=true`, the notional ceiling (`LIVE_MAX_ORDER_NOTIONAL` or `safety.live_max_order_notional`),
    and **`DRY_RUN=true`** for the first armed L1.
-5. The marker:
+5. The box identity file must already say `PROD` (above; run the audit, it must print `PROD$`). Then the marker:
    ```
    sudo install -d -m 0755 /etc/dramatic-options
    echo PROD | sudo tee /etc/dramatic-options/live-armed >/dev/null
@@ -251,7 +289,10 @@ Then, in this order:
    `FORWARD_ENABLED=false` is what makes this a disarm. Left `true`, the next deploy would refuse to strip `--live`
    (the guard above); and without that guard its CHECK 5 would demand the paper pair, fail, and roll back with every
    timer enabled.
-3. Remove the marker: `sudo rm /etc/dramatic-options/live-armed`.
+3. Remove the marker: `sudo rm /etc/dramatic-options/live-armed`. Leave the box identity file
+   `/etc/dramatic-options/box` in place: it says which box this is, not whether it is armed. (Removing it, or a box
+   file that turned bad, while the timers still run armed is refused by the strip guard above, the same as a bad
+   marker.)
 4. Deploy with `ENV_NAME=PROD`. It renders L1/L2 without `--live`, disables every timer, and passes the verify gate
    (an inert env skips the key check). Confirm: `systemctl list-timers 'dramatic-options-*'` lists none, and
    `systemctl cat dramatic-options-l1.service dramatic-options-l2.service | grep -- --live` prints nothing. Removing
@@ -261,9 +302,10 @@ Then, in this order:
 A `--live` left in a unit with the `.env` disarmed is inert anyway: `live_allowed` re-reads both flags every run and
 logs "--live requested but gates not satisfied — continuing in PAPER mode".
 
-**What the marker is, and is not.** It separates the third act from the `.env` edit and from anything a
+**What the marker is, and is not.** The marker says *arm*; the box identity file says *which box*; `ENV_NAME` (the
+deploy user's) arms nothing by itself. The marker separates the third act from the `.env` edit and from anything a
 non-root process can do: the orchestrator, a review session or the deploy itself cannot create a root-owned file.
-It is not a privilege boundary against a user with broad sudo. PROD's deploy user has a wildcard
+Neither file is a privilege boundary against a user with broad sudo. PROD's deploy user has a wildcard
 `cp /tmp/* /etc/systemd/system/*` rule, which sudo's argument matching does not confine to that directory (so that
 user is effectively root-equivalent), and nothing in this repo uses it for the marker. Replacing the wildcard with
 exact per-unit rules is a T4 checklist item.
@@ -376,6 +418,12 @@ leaked):
   - in a directory that is not a symlink;
   - the file and its directory both owned by root and not group- or other-writable;
   - exactly one line, equal to `PROD`.
+
+  It then checks the **box identity file** `/etc/dramatic-options/box` (#541 follow-up) by the same rules (regular,
+  not a symlink, `o+r`, in an `o+x` directory that is not a symlink, both root-owned and not group- or
+  other-writable, exactly one line), and its line must equal the unit's `DRAMATIC_ENV=` (`PROD`). The unit's
+  `DRAMATIC_ENV` comes from the deploy's `ENV_NAME`, so without this a PROD marker copied to DEV would install
+  `--live` units on DEV. With no box file, or one that says `DEV`, every `--live` shape is refused (exit 2).
 
   The marker is checked **only when a unit is installed**. Removing it does not take `--live` off units that are
   already installed; only a deploy that renders them without `--live` does that. So the disarm steps (#541's

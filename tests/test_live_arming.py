@@ -51,14 +51,22 @@ PROD_ENV = "PAPER=false\nLIVE_TRADING_ENABLED=false\nDRY_RUN=true\nFORWARD_ENABL
 ARMED_ENV = "PAPER=false\nLIVE_TRADING_ENABLED=true\nDRY_RUN=true\nFORWARD_ENABLED=true\n" + _LIVE_PAIR + _KEYS
 
 
-def _lib(marker: Path, owner_uid: int | None = None) -> str:
-    """live_arming.sh with the marker path (and the owner uid, unless None) pointed at the test's."""
+def _lib(marker: Path, owner_uid: int | None = None, box: Path | None = None, box_owner_uid: int | None = -1) -> str:
+    """live_arming.sh with the marker path, the box identity file (default: ``box`` next to the marker) and the owner
+    uid (unless None) pointed at the test's. ``box_owner_uid`` -1 (default) follows ``owner_uid``; None keeps 0."""
     src = LIB.read_text()
     out, n = re.subn(r'^LIVE_MARKER="/etc/dramatic-options/live-armed"$', f'LIVE_MARKER="{marker}"', src, flags=re.M)
     assert n == 1, "the marker constant moved — update the harness"
+    box = box if box is not None else marker.parent / "box"
+    out, n = re.subn(r'^LIVE_BOX_FILE="/etc/dramatic-options/box"$', f'LIVE_BOX_FILE="{box}"', out, flags=re.M)
+    assert n == 1, "the box identity constant moved — update the harness"
     if owner_uid is not None:
         out, n = re.subn(r"^LIVE_MARKER_OWNER_UID=0$", f"LIVE_MARKER_OWNER_UID={owner_uid}", out, flags=re.M)
         assert n == 1, "the owner constant moved — update the harness"
+    box_uid = owner_uid if box_owner_uid == -1 else box_owner_uid
+    if box_uid is not None:
+        out, n = re.subn(r"^LIVE_BOX_OWNER_UID=0$", f"LIVE_BOX_OWNER_UID={box_uid}", out, flags=re.M)
+        assert n == 1, "the box owner constant moved — update the harness"
     return out
 
 
@@ -74,7 +82,18 @@ def _deploy_line(prefix: str) -> str:
     return m.group(0) + "\n"
 
 
-def _write_marker(path: Path, content: str = "PROD\n", mode: int = 0o644) -> Path:
+def _write_marker(path: Path, content: str = "PROD\n", mode: int = 0o644, box: str | None = "PROD\n") -> Path:
+    """Write the marker, and (unless ``box`` is None) the box identity file next to it, as a valid PROD box."""
+    path.write_text(content)
+    path.chmod(mode)
+    if box is not None:
+        _write_box(path.parent / "box", box)
+    return path
+
+
+def _write_box(path: Path, content: str = "PROD\n", mode: int = 0o644) -> Path:
+    if path.is_symlink() or path.exists():
+        path.unlink()
     path.write_text(content)
     path.chmod(mode)
     return path
@@ -529,7 +548,8 @@ REHEARSAL_ENV = "PAPER=true\nLIVE_TRADING_ENABLED=false\nDRY_RUN=true\nFORWARD_E
 
 
 def run_deploy(tmp_path: Path, env: str, *, env_name: str | None, marker_content: str | None = None,
-               installed: dict[str, str] | None = None, fail_install: str | None = None, marker_mode: int = 0o644):
+               installed: dict[str, str] | None = None, fail_install: str | None = None, marker_mode: int = 0o644,
+               box_content: str | None = "PROD\n"):
     """Run the real deploy.sh in a temp repo → (exit code, output, systemctl/pkill calls, enabled timers, installed)."""
     sandbox = tmp_path / "sandbox"
     repo, dst, bindir, etc = sandbox / "repo", sandbox / "dst", sandbox / "bin", sandbox / "etc-dir"
@@ -552,7 +572,7 @@ def run_deploy(tmp_path: Path, env: str, *, env_name: str | None, marker_content
     marker = etc / "live-armed"
     (repo / "scripts" / "live_arming.sh").write_text(_lib(marker, os.getuid()))
     if marker_content is not None:
-        _write_marker(marker, marker_content, marker_mode)
+        _write_marker(marker, marker_content, marker_mode, box=box_content)
     (repo / "orchestrator.py").write_text("")
     (repo / "venv" / "bin" / "activate").write_text("")
     (repo / ".env").write_text(env)
@@ -1023,3 +1043,166 @@ def test_the_doc_tells_a_manual_deploy_to_guard_before_moving_the_checkout():
     doc = (REPO / "DEPLOYMENT.md").read_text()
     assert "ENV_NAME=PROD bash scripts/predeploy_guard.sh" in doc
     assert "before the workflow moves the checkout" in doc
+
+
+# ── #541 follow-up: box identity. ENV_NAME (and the units' DRAMATIC_ENV) is the deploy user's; which box this is, is
+# root's: /etc/dramatic-options/box, one line PROD or DEV. A PROD marker copied to DEV arms nothing. ────────────────
+def _box_check(tmp_path: Path, *, box_content: str | None = "PROD\n", box_mode: int = 0o644,
+               box: Path | None = None, box_owner_uid: int | None = -1, env_name: str = "PROD") -> tuple[str, str, str]:
+    """A valid PROD marker + an armed .env; only the box identity file varies → (LIVE_ARMED, LOUD, REASON)."""
+    marker = _write_marker(tmp_path / "live-armed", box=None)
+    box = box if box is not None else tmp_path / "box"
+    if box_content is not None:
+        _write_box(box, box_content, box_mode)
+    envf = tmp_path / "a.env"
+    envf.write_text(ARMED_ENV)
+    script = (_lib(marker, os.getuid(), box=box, box_owner_uid=box_owner_uid) +
+              f'live_arming_check "{envf}" "{env_name}"\n'
+              'echo "ARMED=$LIVE_ARMED LOUD=$LIVE_ARMING_LOUD REASON=$LIVE_ARMING_REASON"\n')
+    r = subprocess.run(["bash", "-c", script], capture_output=True, text=True, timeout=30)
+    assert r.returncode == 0, r.stderr
+    m = re.search(r"ARMED=(\d) LOUD=(\d) REASON=(.*)", r.stdout)
+    assert m, r.stdout
+    return m.group(1), m.group(2), m.group(3)
+
+
+@pytest.mark.parametrize("content", ["PROD\n", "PROD", "PROD  \n", "PROD\r\n", "PROD\n\n"])
+def test_a_prod_box_file_with_a_valid_marker_arms(tmp_path, content):
+    armed, loud, reason = _box_check(tmp_path, box_content=content)
+    assert (armed, loud) == ("1", "1"), reason
+    assert "box identity file" in reason
+
+
+_BAD_BOX = {   # each check pinned by its own reason
+    "absent": (None, 0o644, "there is no box identity file at"),
+    "says DEV (a PROD marker copied to DEV)": ("DEV\n", 0o644, "says this box is 'DEV', not 'PROD'"),
+    "lower case": ("prod\n", 0o644, "says this box is 'prod', not 'PROD'"),
+    "extra content on the line": ("PROD DEV\n", 0o644, "does not say this box is 'PROD'"),
+    "a second line": ("PROD\nDEV\n", 0o644, "is not exactly one line naming this box"),
+    "empty": ("", 0o644, "is not exactly one line naming this box"),
+    "group-writable": ("PROD\n", 0o664, "box is group- or other-writable (mode 664)"),
+    "other-writable": ("PROD\n", 0o646, "box is group- or other-writable (mode 646)"),
+    "unreadable": ("PROD\n", 0o000, "is unreadable"),
+}
+
+
+@pytest.mark.parametrize("case", sorted(_BAD_BOX))
+def test_a_bad_box_file_arms_nothing_and_says_why(tmp_path, case):
+    content, mode, why = _BAD_BOX[case]
+    if case == "unreadable" and os.getuid() == 0:
+        pytest.skip("root reads a mode-000 file")
+    armed, loud, reason = _box_check(tmp_path, box_content=content, box_mode=mode)
+    assert (armed, loud) == ("0", "1"), reason
+    assert reason.startswith("REFUSED") and why in reason, reason
+
+
+def test_a_symlinked_box_file_arms_nothing(tmp_path):
+    real = _write_box(tmp_path / "real-box")
+    (tmp_path / "box").symlink_to(real)
+    armed, _, reason = _box_check(tmp_path, box_content=None)
+    assert armed == "0" and "box identity file" in reason and "is a symlink" in reason, reason
+
+
+def test_a_box_file_that_is_a_directory_arms_nothing(tmp_path):
+    (tmp_path / "box").mkdir()
+    armed, _, reason = _box_check(tmp_path, box_content=None)
+    assert armed == "0" and "is not a regular file" in reason, reason
+
+
+def test_a_box_file_in_a_symlinked_directory_arms_nothing(tmp_path):
+    real = tmp_path / "real-dir"
+    real.mkdir(mode=0o755)
+    _write_box(real / "box")
+    (tmp_path / "link-dir").symlink_to(real)
+    armed, _, reason = _box_check(tmp_path, box_content=None, box=tmp_path / "link-dir" / "box")
+    assert armed == "0" and "box identity file's directory" in reason and "is a symlink" in reason, reason
+
+
+@pytest.mark.parametrize("mode", [0o775, 0o757])
+def test_a_box_file_in_a_writable_directory_arms_nothing(tmp_path, mode):
+    d = tmp_path / "box-dir"
+    d.mkdir()
+    box = _write_box(d / "box")
+    d.chmod(mode)
+    armed, _, reason = _box_check(tmp_path, box_content=None, box=box)
+    assert armed == "0" and f"{d} is group- or other-writable (mode {mode:o})" in reason, reason
+
+
+@pytest.mark.skipif(os.getuid() == 0, reason="the box file must be root-owned; a root test user owns it")
+def test_a_box_file_not_owned_by_root_arms_nothing(tmp_path):
+    # the marker passes under this test's owner uid; the box keeps the real uid-0 rule
+    armed, _, reason = _box_check(tmp_path, box_owner_uid=None)
+    assert armed == "0" and f"is owned by uid {os.getuid()}, not uid 0" in reason, reason
+
+
+def test_env_name_prod_on_a_dev_box_arms_nothing(tmp_path):
+    # the deploy user edits ENV_NAME / DRAMATIC_ENV to PROD on DEV and copies PROD's marker there: the box says DEV
+    armed, _, reason = _box_check(tmp_path, box_content="DEV\n", env_name="PROD")
+    assert armed == "0" and "says this box is 'DEV'" in reason
+
+
+def test_an_unarmed_box_needs_no_box_file(tmp_path):
+    # no marker: the box file is never read, so today's boxes render byte-identically without one
+    new, log = render_all(tmp_path, ARMED_ENV)
+    legacy, _ = render_all(tmp_path, ARMED_ENV, legacy=True)
+    assert new == legacy and "box identity" not in log
+
+
+def test_the_box_file_render_refusal_is_loud(tmp_path):
+    marker = _write_marker(tmp_path / "live-armed", box="DEV\n")
+    new, log = render_all(tmp_path, ARMED_ENV, marker=marker)
+    legacy, _ = render_all(tmp_path, ARMED_ENV, legacy=True)
+    assert new == legacy
+    assert "REFUSED" in log and "rendering NO --live" in log and "says this box is 'DEV'" in log
+
+
+def test_verify_check5_requires_the_paper_pair_on_a_dev_box(tmp_path):
+    # the marker and the .env say armed PROD, the box says DEV: not armed, so CHECK 5 keeps the paper rule
+    repo_marker = tmp_path / "live-armed"
+    code, out, _ = run_verify(tmp_path, ARMED_ENV, marker_content="PROD\n")
+    assert code == 0 and "venue-named live pair present" in out
+    _write_box(repo_marker.parent / "box", "DEV\n")
+    r = subprocess.run(["bash", "scripts/verify_deploy.sh"], cwd=tmp_path / "repo", capture_output=True, text=True,
+                       timeout=60, env={**os.environ, "ENV_NAME": "PROD", "HEALTH_URL": ""})
+    assert r.returncode != 0 and "no Alpaca paper key pair" in r.stdout, r.stdout
+
+
+def test_sandbox_a_prod_marker_on_a_dev_box_deploys_without_live(tmp_path):
+    code, out, calls, enabled, inst = run_deploy(tmp_path, ARMED_ENV, env_name="PROD", marker_content="PROD\n",
+                                                 box_content="DEV\n")
+    # not armed: no --live anywhere; the armed .env then fails CHECK 5 (no paper pair) and the deploy rolls back
+    assert "--live" not in inst[L1] + inst[L2]
+    assert "LIVE ARMED on" not in out and "says this box is 'DEV'" in out and "rendering NO --live" in out
+    assert code != 0 and "no Alpaca paper key pair" in out
+
+
+@pytest.mark.parametrize("box", [None, "DEV\n"])
+def test_sandbox_a_box_file_turned_bad_under_running_live_timers_aborts_before_any_change(tmp_path, box):
+    # armed and running; then the box file is removed or says DEV: stripping --live under running timers is refused
+    before = _armed_installed(tmp_path)
+    code, out, calls, enabled, inst = run_deploy(tmp_path, ARMED_ENV, env_name="PROD", marker_content="PROD\n",
+                                                 installed=before, box_content=box)
+    assert code != 0 and "DEPLOY ABORTED BEFORE ANY CHANGE" in out and "box identity file" in out
+    assert calls == [] and inst == before
+
+
+def test_the_box_file_path_cannot_be_moved_by_the_environment(tmp_path):
+    script = LIB.read_text() + 'echo "B=$LIVE_BOX_FILE U=$LIVE_BOX_OWNER_UID"\n'
+    r = subprocess.run(["bash", "-c", script], capture_output=True, text=True, timeout=30,
+                       env={**os.environ, "LIVE_BOX_FILE": str(tmp_path / "box"), "LIVE_BOX_OWNER_UID": "1"})
+    assert "B=/etc/dramatic-options/box U=0" in r.stdout
+
+
+def test_nothing_in_the_repo_writes_the_box_file():
+    for f in [DEPLOY, VERIFY, LIB, *sorted((REPO / "scripts").glob("*.sh")), REPO / "scripts" / "deployctl" /
+              "dramatic-options-deployctl"]:
+        text = f.read_text()
+        assert not re.search(r"(touch|tee|>|install|cp|mv)\s+[^\n]*\"?\$LIVE_BOX_FILE", text), f
+        assert not re.search(r"(touch|tee|>)\s*\"?/etc/dramatic-options/box", text), f
+
+
+def test_the_doc_creates_the_box_file_once_per_box():
+    doc = (REPO / "DEPLOYMENT.md").read_text()
+    assert "/etc/dramatic-options/box" in doc
+    assert "echo PROD | sudo tee /etc/dramatic-options/box" in doc
+    assert "echo DEV | sudo tee /etc/dramatic-options/box" in doc

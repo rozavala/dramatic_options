@@ -18,7 +18,13 @@
 #   2. the marker is a regular file (not a symlink), owned by root, not group- or other-writable, readable,
 #      in a directory that is root-owned and not group- or other-writable, and it holds exactly one line
 #      (trailing whitespace allowed) equal to ENV_NAME, with no further non-empty line;
-#   3. the .env already says armed: PAPER=false, LIVE_TRADING_ENABLED=true and FORWARD_ENABLED=true, each
+#   3. the box identity file (LIVE_BOX_FILE, written once per box by the operator, as root) passes the same file
+#      rules as the marker (regular, not a symlink, root-owned, not group- or other-writable, readable, in a root-owned
+#      directory that is not a symlink and not group- or other-writable, exactly one line) and its line equals
+#      ENV_NAME. ENV_NAME is the deploy's (the deploy user controls it, and the .env's DRAMATIC_ENV with it); the box
+#      file is root's fact about which box this is, so a PROD marker copied to DEV, or ENV_NAME=PROD given on DEV,
+#      arms nothing. It is read only when a marker is present: an unarmed box needs no box file;
+#   4. the .env already says armed: PAPER=false, LIVE_TRADING_ENABLED=true and FORWARD_ENABLED=true, each
 #      assigned without a conflicting second value.
 # Anything else, including any read that fails, is LIVE_ARMED=0 (fail-closed). A marker alone renders
 # nothing; the flags alone render nothing. Nothing in this repo writes the marker.
@@ -39,6 +45,9 @@
 LIVE_MARKER="/etc/dramatic-options/live-armed"
 LIVE_MARKER_OWNER_UID=0
 LIVE_ARMABLE_ENV="PROD"
+# The box identity file: one line, PROD or DEV, written once per box by the operator as root (DEPLOYMENT.md).
+LIVE_BOX_FILE="/etc/dramatic-options/box"
+LIVE_BOX_OWNER_UID=0
 
 # One raw .env value, read the way python-dotenv would at most: surrounding whitespace and ONE pair of matching
 # surrounding quotes stripped, lowercased. Nothing inside the value is deleted, so `tr ue` or `t"r"ue` never reads
@@ -75,14 +84,15 @@ _arming_env_value() {
     esac
 }
 
-# The env name the marker holds, by the one-line rule: the first line with trailing whitespace (and \r) stripped,
-# and no further non-empty line. Returns 1 (prints nothing) when the marker cannot be read or breaks the rule.
+# The env name the marker (or FILE, when given: the box file) holds, by the one-line rule: the first line with trailing
+# whitespace (and \r) stripped, and no further non-empty line. Returns 1 (prints nothing) when the file cannot be read
+# or breaks the rule.
 _arming_marker_name() {
-    local first rest
-    [ -f "$LIVE_MARKER" ] && [ -r "$LIVE_MARKER" ] || return 1
-    first=$(head -n 1 "$LIVE_MARKER" 2>/dev/null) || return 1
+    local f="${1:-$LIVE_MARKER}" first rest
+    [ -f "$f" ] && [ -r "$f" ] || return 1
+    first=$(head -n 1 "$f" 2>/dev/null) || return 1
     first="${first%"${first##*[![:space:]]}"}"
-    rest=$(tail -n +2 "$LIVE_MARKER" 2>/dev/null | tr -d '[:space:]') || return 1
+    rest=$(tail -n +2 "$f" 2>/dev/null | tr -d '[:space:]') || return 1
     [ -n "$first" ] && [ -z "$rest" ] || return 1
     printf '%s' "$first"
 }
@@ -118,6 +128,42 @@ _arming_marker_problem() {
         fi
         return
     fi
+    _arming_box_problem "$env_name"
+}
+
+# Why the box identity file does not say this box is ENV_NAME ("" when it does). The marker's file rules, applied to
+# LIVE_BOX_FILE. Only a marker that is otherwise valid asks this, so an unarmed box never needs the file.
+_arming_box_problem() {
+    local env_name="$1" st owner mode dir name target
+    if [ -L "$LIVE_BOX_FILE" ]; then echo "the box identity file $LIVE_BOX_FILE is a symlink"; return; fi
+    if [ ! -e "$LIVE_BOX_FILE" ]; then
+        echo "there is no box identity file at $LIVE_BOX_FILE (the operator writes it once per box, as root: DEPLOYMENT.md)"
+        return
+    fi
+    if [ ! -f "$LIVE_BOX_FILE" ]; then echo "the box identity file $LIVE_BOX_FILE is not a regular file"; return; fi
+    if [ ! -r "$LIVE_BOX_FILE" ]; then echo "the box identity file $LIVE_BOX_FILE is unreadable"; return; fi
+    dir=$(dirname "$LIVE_BOX_FILE")
+    if [ -L "$dir" ]; then echo "the box identity file's directory $dir is a symlink"; return; fi
+    for target in "$dir" "$LIVE_BOX_FILE"; do
+        st=$(stat -c '%u %a' "$target" 2>/dev/null) || { echo "$target could not be stat'ed"; return; }
+        owner=${st% *}; mode=${st#* }
+        if [ "$owner" != "$LIVE_BOX_OWNER_UID" ]; then
+            echo "$target is owned by uid $owner, not uid $LIVE_BOX_OWNER_UID (create it with sudo)"; return
+        fi
+        case "$mode" in *[!0-7]*|"") echo "$target has an unreadable mode '$mode'"; return ;; esac
+        if (( 8#$mode & 8#022 )); then echo "$target is group- or other-writable (mode $mode)"; return; fi
+    done
+    if ! name=$(_arming_marker_name "$LIVE_BOX_FILE"); then
+        echo "the box identity file $LIVE_BOX_FILE is not exactly one line naming this box"; return
+    fi
+    if [ "$name" != "$env_name" ]; then
+        if [[ "$name" =~ ^[A-Za-z0-9_-]{1,32}$ ]]; then
+            echo "the box identity file $LIVE_BOX_FILE says this box is '$name', not '$env_name'"
+        else
+            echo "the box identity file $LIVE_BOX_FILE does not say this box is '$env_name'"
+        fi
+        return
+    fi
     echo ""
 }
 
@@ -147,7 +193,7 @@ live_arming_check() {
     elif [ -z "$marker" ] && [ -z "$flags" ]; then
         LIVE_ARMED=1
         LIVE_ARMING_LOUD=1
-        LIVE_ARMING_REASON="ARMED: the marker $LIVE_MARKER names '$env_name' and the .env says PAPER=false, LIVE_TRADING_ENABLED=true, FORWARD_ENABLED=true"
+        LIVE_ARMING_REASON="ARMED: the marker $LIVE_MARKER and the box identity file $LIVE_BOX_FILE name '$env_name', and the .env says PAPER=false, LIVE_TRADING_ENABLED=true, FORWARD_ENABLED=true"
     elif [ "$marker" = "absent" ] && [ -n "$flags" ]; then
         LIVE_ARMING_REASON="not armed (no marker at $LIVE_MARKER)"
     elif [ "$marker" = "absent" ]; then

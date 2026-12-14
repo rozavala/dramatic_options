@@ -47,6 +47,11 @@ MAX_UNIT_BYTES=65536
 LIVE_MARKER="/etc/dramatic-options/live-armed"
 LIVE_MARKER_OWNER_UID=0
 LIVE_ARMABLE_ENV="PROD"
+# The box identity file (#541 follow-up): root's fact about which box this is, one line PROD or DEV. The unit's
+# DRAMATIC_ENV comes from the deploy's ENV_NAME, which the deploy user controls; `--live` also needs this file to
+# agree with it, so a PROD marker copied to DEV arms nothing.
+LIVE_BOX_FILE="/etc/dramatic-options/box"
+LIVE_BOX_OWNER_UID=0
 
 TMP_UNIT=""
 VERIFY_DIR=""
@@ -301,6 +306,8 @@ check_unit_content() {   # check_unit_content <file> <unit name> <caller user> <
                     || refuse "$name: --live on DRAMATIC_ENV=$denv: only $LIVE_ARMABLE_ENV can be armed"
                 problem=$(marker_problem "$denv")
                 [ -z "$problem" ] || refuse "$name: --live refused by the arming marker check: $problem"
+                problem=$(box_problem "$denv")
+                [ -z "$problem" ] || refuse "$name: --live refused by the box identity check: $problem"
                 ;;
         esac
     done
@@ -341,6 +348,39 @@ marker_problem() {   # marker_problem <env>
         || { echo "the marker $LIVE_MARKER could not be read"; return; }
     if [ -z "$first" ] || [ -n "$rest" ]; then echo "the marker $LIVE_MARKER is not exactly one line naming an env"; return; fi
     if [ "$first" != "$env" ]; then echo "the marker $LIVE_MARKER does not name '$env'"; return; fi
+    echo ""
+}
+
+# Why the box identity file does not say this box is <env> ("" when it does). marker_problem's rules, applied to
+# LIVE_BOX_FILE: a regular file (not a symlink), in a directory that is not a symlink; both owned by
+# LIVE_BOX_OWNER_UID and not group- or other-writable; the file other-readable (o+r) in an other-searchable (o+x)
+# directory (live_arming.sh reads it as the deploy user); exactly one line equal to <env>, no further non-empty line.
+box_problem() {   # box_problem <env>
+    local env=$1 dir target st owner mode first rest
+    if [ -L "$LIVE_BOX_FILE" ]; then echo "the box identity file $LIVE_BOX_FILE is a symlink"; return; fi
+    if [ ! -e "$LIVE_BOX_FILE" ]; then echo "no box identity file at $LIVE_BOX_FILE"; return; fi
+    if [ ! -f "$LIVE_BOX_FILE" ]; then echo "the box identity file $LIVE_BOX_FILE is not a regular file"; return; fi
+    dir=$(dirname -- "$LIVE_BOX_FILE")
+    if [ -L "$dir" ]; then echo "the box identity file's directory $dir is a symlink"; return; fi
+    for target in "$dir" "$LIVE_BOX_FILE"; do
+        st=$(stat -c '%u %a' -- "$target" 2>/dev/null) || { echo "$target could not be stat'ed"; return; }
+        owner=${st% *}
+        mode=${st#* }
+        if [ "$owner" != "$LIVE_BOX_OWNER_UID" ]; then
+            echo "$target is owned by uid $owner, not uid $LIVE_BOX_OWNER_UID"; return
+        fi
+        case "$mode" in *[!0-7]*|"") echo "$target has an unreadable mode '$mode'"; return ;; esac
+        if (( 8#$mode & 8#022 )); then echo "$target is group- or other-writable (mode $mode)"; return; fi
+    done
+    if ! (( 8#$mode & 8#004 )); then echo "the box identity file $LIVE_BOX_FILE is not other-readable (mode $mode)"; return; fi
+    mode=$(stat -c '%a' -- "$dir" 2>/dev/null) || { echo "$dir could not be stat'ed"; return; }
+    if ! (( 8#$mode & 8#001 )); then echo "the box identity file's directory $dir is not other-searchable (mode $mode)"; return; fi
+    first=$(head -n 1 -- "$LIVE_BOX_FILE" 2>/dev/null) || { echo "the box identity file $LIVE_BOX_FILE could not be read"; return; }
+    first=${first%"${first##*[![:space:]]}"}
+    rest=$(tail -n +2 -- "$LIVE_BOX_FILE" 2>/dev/null | tr -d '[:space:]') \
+        || { echo "the box identity file $LIVE_BOX_FILE could not be read"; return; }
+    if [ -z "$first" ] || [ -n "$rest" ]; then echo "the box identity file $LIVE_BOX_FILE is not exactly one line"; return; fi
+    if [ "$first" != "$env" ]; then echo "the box identity file $LIVE_BOX_FILE does not say '$env'"; return; fi
     echo ""
 }
 
