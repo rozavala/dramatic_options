@@ -113,12 +113,18 @@ def test_cancels_only_take_ids_from_this_projects_journal():
     callers = [rel for rel, src in _py_sources() if re.search(r"\.cancel_order\(", src)]
     # #466: the exit fire-drill's DrillBroker overrides cancel_order to refuse every id but the do-drill- orders its
     # own scratch DB recorded (and everything without --send); it forwards through exactly ONE super() call.
-    assert sorted(callers) == ["carry.py", "scripts/drill_exit_paths.py", "scripts/smoke_order_roundtrip.py"]
+    # #557: the venue-behaviour probe cancels through ONE guarded method (Probe.cancel) that refuses any venue id it
+    # did not place in this run (or resolve from its own random do-probe- client ids).
+    assert sorted(callers) == ["carry.py", "scripts/drill_exit_paths.py", "scripts/probe_venue_behaviours.py",
+                               "scripts/smoke_order_roundtrip.py"]
     drill_src = (REPO / "scripts" / "drill_exit_paths.py").read_text()
     assert re.findall(r"\S*\.cancel_order\(", drill_src) == ["super().cancel_order("]
+    probe_src = (REPO / "scripts" / "probe_venue_behaviours.py").read_text()
+    assert re.findall(r"\S*\.cancel_order\(", probe_src) == ["self.broker.cancel_order("]
     # ... and never reaches past the broker: no raw client cancel, no order listing
-    assert "cancel_order_by_id(" not in drill_src, "the drill cancels through the raw client"
-    assert "get_orders(" not in drill_src, "the drill lists the account's orders"
+    for rel, src in (("drill", drill_src), ("probe", probe_src)):
+        assert "cancel_order_by_id(" not in src, f"the {rel} cancels through the raw client"
+        assert "get_orders(" not in src, f"the {rel} lists the account's orders"
     for rel in ("monitor.py", "carry.py"):
         src = (REPO / rel).read_text()
         assert "get_orders" not in src and "list_orders" not in src, rel

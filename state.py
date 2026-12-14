@@ -282,6 +282,36 @@ def pending_convexity_positions(conn: sqlite3.Connection) -> list[sqlite3.Row]:
     ).fetchall()
 
 
+def order_id_referenced(conn: sqlite3.Connection, order_id: str) -> bool:
+    """#554 review: True when any journal row already references this venue order id — as its entry or close order,
+    a partial close, or a carry intent's L1 order (the rationale JSON). An adopted lookup must never book it twice."""
+    if not order_id:
+        return False
+    row = conn.execute(
+        "SELECT 1 FROM convexity_positions WHERE order_id = ? OR close_order_id = ? OR rationale LIKE ? LIMIT 1",
+        (order_id, order_id, f'%"{order_id}"%'),
+    ).fetchone()
+    return row is not None
+
+
+def note_unknown_submit(conn: sqlite3.Connection, position_id: int, *, ref: str, at: str) -> None:
+    """#554 review: stamp ``rationale.unknown_submit = {ref, at}`` on a row journalled for a submit of unknown outcome
+    (``ref`` = its client_order_id, ``at`` = when it was sent), so a later "not found" is only believed once the
+    submit is old enough (``carry.not_found_is_final``). Atomic."""
+    import json
+
+    with conn:
+        row = conn.execute("SELECT rationale FROM convexity_positions WHERE id = ?", (position_id,)).fetchone()
+        try:
+            rat = json.loads(row["rationale"]) if row and row["rationale"] else {}
+        except (TypeError, ValueError):
+            rat = {}
+        rat = rat if isinstance(rat, dict) else {"rationale": rat}
+        rat["unknown_submit"] = {"ref": ref, "at": at}
+        conn.execute("UPDATE convexity_positions SET rationale = ? WHERE id = ?",
+                     (json.dumps(rat, default=str), position_id))
+
+
 def mark_convexity_position(
     conn: sqlite3.Connection, position_id: int, *, mark: float, as_of: str
 ) -> None:
@@ -398,13 +428,36 @@ def begin_close_convexity_position(
 
     The position keeps its real exposure (counts against caps/drawdown) until the sell fills;
     ``exit_reason`` records WHY we're exiting (profit_take/time_stop) for the eventual close.
+    Counts the attempt (``rationale.close_attempts``, #554 round 3): the next close attempt gets a fresh client
+    order id (``close_attempts``).
     """
+    import json
+
     with conn:
+        row = conn.execute("SELECT rationale FROM convexity_positions WHERE id = ?", (position_id,)).fetchone()
+        try:
+            rat = json.loads(row["rationale"]) if row and row["rationale"] else {}
+        except (TypeError, ValueError):
+            rat = {}
+        rat = rat if isinstance(rat, dict) else {"rationale": rat}
+        rat["close_attempts"] = close_attempts(row) + 1 if row else 1
         conn.execute(
             "UPDATE convexity_positions SET status = 'closing', close_order_id = ?, "
-            "exit_reason = ?, marked_at = ? WHERE id = ?",
-            (close_order_id, reason, as_of, position_id),
+            "exit_reason = ?, marked_at = ?, rationale = ? WHERE id = ?",
+            (close_order_id, reason, as_of, json.dumps(rat, default=str), position_id),
         )
+
+
+def close_attempts(row) -> int:
+    """How many close attempts this row has begun (``rationale.close_attempts``; 0 when none or unreadable). The
+    next close's client order id is ``make_client_order_id("close", …, attempt=close_attempts(row))``."""
+    import json
+
+    try:
+        rat = json.loads(row["rationale"]) if row["rationale"] else {}
+        return int(rat.get("close_attempts", 0)) if isinstance(rat, dict) else 0
+    except (TypeError, ValueError, KeyError, IndexError):
+        return 0
 
 
 def tag_orphaned_position(conn: sqlite3.Connection, position_id: int, *, trigger: str, reason: str, today: str,
@@ -436,9 +489,9 @@ def tag_orphaned_position(conn: sqlite3.Connection, position_id: int, *, trigger
 def revert_closing_to_open(conn: sqlite3.Connection, position_id: int, *, reason: str) -> None:
     """A close order failed terminally → reopen so the monitor re-evaluates next cycle. Atomic.
 
-    Clears ``close_order_id``. The re-fire's id is per contract per ET day (``make_client_order_id``), so a same-day
-    re-fire reuses it and Alpaca rejects the duplicate until the next day's id; an expired DAY order is reconciled on
-    the next trading day, so its retry gets a fresh id.
+    Clears ``close_order_id``. The retry gets a fresh client order id: each close attempt's id carries the row's
+    attempt number (``close_attempts``, counted by ``begin_close_convexity_position``; #554 round 3), so an id names
+    exactly one order and a retry is never refused — and then looked up — as a duplicate of the settled attempt.
     """
     with conn:
         conn.execute(

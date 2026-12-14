@@ -13,7 +13,7 @@
 # rule, L1 not finished) are log lines and exit 0; the disabled repeat probe is one INFO line with no DB write.
 # Exit 1 only if a pass raised → OnFailure page.
 [Unit]
-Description=Dramatic Options post-L1 measurement passes (#456 repeat probe, #464 held reads; never trades)
+Description=Dramatic Options post-L1 measurement passes (#456 repeat probe, #464 held reads, never trades)
 After=network-online.target dramatic-options-l1.service
 Wants=network-online.target
 OnFailure=dramatic-options-notify@%n.service

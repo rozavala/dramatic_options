@@ -112,5 +112,22 @@ def test_web_dashboard_is_armed_on_every_env():
     deploy = (REPO / "deploy.sh").read_text()
     body = deploy[deploy.index("apply_web_dashboard() {"):]
     body = body[:body.index("\n}\n")]
-    assert 'sudo systemctl enable --now "$WEB_SERVICE"' in body
+    # #542: privileged systemctl goes through priv_systemctl (the deployctl helper when installed, else sudo systemctl)
+    assert 'priv_systemctl enable --now "$WEB_SERVICE"' in body
     assert "disable --now \"$WEB_SERVICE\"" not in body.split("npm or dashboard_web/ui missing")[-1]
+
+
+@pytest.mark.parametrize("helper", [False, True], ids=["sudo-systemctl", "deployctl"])
+@pytest.mark.parametrize("env_name,forward", [("DEV", "true"), ("DEV", "false"), ("PROD", "false")])
+def test_the_whole_deploy_enables_the_web_dashboard_on_every_env(tmp_path, helper, env_name, forward):
+    """The behaviour the string check above stands for: the real deploy.sh, sandboxed (tests/test_deployctl.py's
+    run_deploy: stub sudo/systemctl, temp unit dir), enables + starts the web unit on DEV and PROD, trading or inert,
+    with and without the #542 deployctl helper."""
+    from tests.test_deployctl import _DEV_ENV, run_deploy
+
+    env = _DEV_ENV.replace("FORWARD_ENABLED=true", f"FORWARD_ENABLED={forward}")
+    code, out, _sudo, sysctl, enabled, _inst = run_deploy(tmp_path, helper=helper, env=env, env_name=env_name)
+    assert code == 0, out
+    assert "dramatic-options-web.service" in enabled
+    assert any(c.split() == ["enable", "--now", *(["--"] if helper else []), "dramatic-options-web.service"]
+               for c in sysctl), sysctl

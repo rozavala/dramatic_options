@@ -156,8 +156,14 @@ def report(rows: list[dict], *, outcome_of: Callable[[dict], float | None] | Non
     if outcome_of is None:
         return out
     cells = {"fired_big": 0, "fired_not_big": 0, "quiet_big": 0, "quiet_not_big": 0}
+    from data.cache import CacheMiss
+
     for r in rows:
-        d = directional(outcome_of(r), r["direction"])
+        try:
+            raw = outcome_of(r)
+        except CacheMiss:   # an offline cache with no bars for this name (e.g. delisted ATKR): not matured (#552)
+            raw = None
+        d = directional(raw, r["direction"])
         if d is None:
             continue
         out["matured"] += 1

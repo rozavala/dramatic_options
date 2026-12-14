@@ -20,7 +20,7 @@ class FakeTradingClient:
 
     def submit_order(self, req):
         if self._raise:
-            raise RuntimeError("boom-api")
+            raise self._raise if isinstance(self._raise, Exception) else RuntimeError("boom-api")
         self.submitted.append(req)
         return self._next or SimpleNamespace(id="ord-1", filled_avg_price=None, status="new")
 
@@ -79,12 +79,30 @@ def test_live_immediate_fill(monkeypatch):
 
 
 def test_api_error_fails_closed(monkeypatch):
+    import json
+
+    import requests
+    from alpaca.common.exceptions import APIError
+
+    resp = requests.Response()
+    resp.status_code = 403
     fake = FakeTradingClient()
-    fake._raise = True
+    fake._raise = APIError(json.dumps({"code": 40310000, "message": "forbidden"}),
+                           requests.exceptions.HTTPError(response=resp))
     b, fake = _broker(monkeypatch, dry_run=False, fake=fake)
     f = b.submit_paper(contract_symbol="FCX270319C00080000", qty=1, side="buy", limit_price=7.58)
     assert f.filled is False and f.qty == 0
     assert "FAILED" in f.note
+
+
+def test_an_error_that_is_not_a_venue_refusal_is_never_a_fill(monkeypatch):
+    """#554 review: anything but a definite venue 4xx may have placed the order. Without a client_order_id it can't
+    be looked up: OUTCOME UNKNOWN, never filled (and never resent)."""
+    fake = FakeTradingClient()
+    fake._raise = True
+    b, fake = _broker(monkeypatch, dry_run=False, fake=fake)
+    f = b.submit_paper(contract_symbol="FCX270319C00080000", qty=1, side="buy", limit_price=7.58)
+    assert f.filled is False and f.qty == 0 and f.unknown and "OUTCOME UNKNOWN" in f.note
 
 
 def test_rejects_bad_qty_or_price(monkeypatch):

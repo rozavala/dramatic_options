@@ -13,6 +13,11 @@ went unfilled that way). With ``execution.carry_unfilled`` on:
    foreign-quantity check, the restricted list), with a walked limit: step ``k`` = hours since the start
    (capped at ``carry_walk_steps``, 3), limit = ``mid + k/3 × (ask − mid)``, so mid at 10:00 and the ask from
    13:00. Each attempt is its own ``pending`` row; a higher step cancels the previous one first.
+   Each step re-selects its contract on the fresh chain, so the contract may change between steps (#546, the
+   operator's option A, 2026-12-07). A changed contract (or structure) is recorded as
+   ``rationale.carry.switched_from`` on a placed attempt (the previous attempt's, or the L1's for the first) and
+   as ``selection.carry_switch`` on every eval row the attempt writes, placed or vetoed; either way it is logged
+   once. The selection, size, limit and veto are unchanged.
 3. **At the cancel time** a working attempt is cancelled and the intent ends ``carry_lapsed``. A veto ends it
    ``carry_veto:<decision>``; a fill ends it ``carry_filled``.
 
@@ -34,6 +39,23 @@ _ET = ZoneInfo("America/New_York")
 CONTRACT_MULTIPLIER = 100
 _WORKING = ("new", "accepted", "pending_new", "partially_filled", "pending_cancel", "pending_replace")
 _TERMINAL = ("canceled", "cancelled", "expired", "rejected")
+# #554 review: a row journalled for a submit of unknown outcome reads "not_found" while the venue has no order under its
+# client_order_id. That ends it (nothing filled) only once the submit is this old: a slow venue may still place an
+# order it has not answered (an L1 overrunning into the 16:00 L2 must not drop its own just-sent order).
+NOT_FOUND_GRACE = timedelta(minutes=5)
+
+
+def not_found_is_final(pos, now: datetime) -> bool:
+    """True when a ``not_found`` read on ``pos`` may end it: its submit (``rationale.unknown_submit.at``, else the
+    row's ``opened_at``) is at least ``NOT_FOUND_GRACE`` old. An unreadable time is never final (fail-closed)."""
+    at = (rationale(pos).get("unknown_submit") or {}).get("at") or pos["opened_at"]
+    try:
+        t = datetime.fromisoformat(str(at))
+        t = t if t.tzinfo else t.replace(tzinfo=UTC)
+        n = now if now.tzinfo else now.replace(tzinfo=UTC)
+        return n - t >= NOT_FOUND_GRACE
+    except (TypeError, ValueError):
+        return False
 
 
 def settings(config: dict) -> dict | None:
@@ -114,10 +136,24 @@ def live_attempt(conn, pos) -> bool:
     return row is not None and row["status"] == "carried"
 
 
-def cancel_and_settle(broker, order_id: str) -> dict | None:
+def other_venue(conn, pos, broker) -> bool:
+    """The row was placed on the other venue (a PAPER/LIVE flip since): its ``runs.mode`` against the broker's
+    endpoint, as the KILL path reads it. Unknown (no run, no endpoint) is False."""
+    paper = getattr(broker, "_paper", None)
+    if conn is None or paper is None or pos is None or pos["run_id"] is None:
+        return False
+    run = conn.execute("SELECT mode FROM runs WHERE id = ?", (pos["run_id"],)).fetchone()
+    return run is not None and (str(run["mode"]).upper() == "LIVE") == bool(paper)
+
+
+def cancel_and_settle(broker, order_id: str, *, pos=None, now: datetime | None = None, conn=None) -> dict | None:
     """Cancel, then READ the order: ``{"state": "filled", …}`` if it filled (fully, or partly before the cancel),
     ``{"state": "canceled"}`` once it is gone with nothing filled, or None when the outcome isn't known yet
-    (pending_cancel / unreadable). The caller must not drop a row or submit a new order on None."""
+    (pending_cancel / unreadable). The caller must not drop a row or submit a new order on None.
+
+    A ``not_found`` read (a submit of unknown outcome the venue has no order for, #554 review) counts as gone only
+    when ``pos``/``now`` show the submit is past ``NOT_FOUND_GRACE`` and ``conn`` shows the row was placed on this
+    venue; otherwise it is None (not known yet)."""
     if hasattr(broker, "cancel_order"):
         broker.cancel_order(order_id)
     info = broker.order_status(order_id) if hasattr(broker, "order_status") else None
@@ -128,6 +164,9 @@ def cancel_and_settle(broker, order_id: str) -> dict | None:
         return info
     if st in _TERMINAL:
         return settle_terminal(info)
+    if (st == "not_found" and pos is not None and now is not None and conn is not None
+            and not other_venue(conn, pos, broker) and not_found_is_final(pos, now)):
+        return {"state": "canceled"}
     return None
 
 
@@ -171,6 +210,39 @@ def _attempts(conn, intent) -> list:
     return [r for r in rows if attempt_of(r) == int(intent["id"])]
 
 
+def _prior(intent, attempts) -> dict | None:
+    """What the next attempt of ``intent`` would switch FROM (#546): the latest attempt's contract, qty and limit
+    (``rationale.carry.limit``), else the L1's (its submitted limit = ``entry_premium_per_contract`` / 100).
+    Record-only: never raises (None when the row can't be read), so it can never block or alter an attempt."""
+    try:
+        prev = attempts[-1] if attempts else intent
+        lim = (rationale(prev).get("carry") or {}).get("limit") if attempts else None
+        if lim is None:
+            lim = round(float(prev["entry_premium_per_contract"]) / CONTRACT_MULTIPLIER, 4)
+        return {"id": int(prev["id"]), "contract": prev["contract_symbol"],
+                "short": prev["short_contract_symbol"] if "short_contract_symbol" in prev.keys() else None,
+                "qty": int(prev["contracts"]), "limit": float(lim), "expiry": prev["expiry"]}
+    except Exception as e:  # noqa: BLE001 — the switch record is forensic only, never part of the trade path
+        log.warning("carry #%s: previous contract unreadable (%s); a switch at this step goes unrecorded",
+                    intent["id"], e)
+        return None
+
+
+def _log_vetoed_switch(intent, step: int, row, why: str) -> None:
+    """#546 review F1: a step that re-selected and then vetoed logs its one switch line here (its eval row holds
+    ``selection.carry_switch``). Record-only: never raises."""
+    try:
+        from paper_loop import switch_line
+
+        sel = ((json.loads(row[1]) if isinstance(row[1], str) else None) or {})
+        sw = (sel.get("selection") or {}).get("carry_switch") if isinstance(sel, dict) else None
+        if isinstance(sw, dict) and sw.get("of") == int(intent["id"]) and sw.get("step") == step:
+            log.info("%s", switch_line(intent["id"], step, sw.get("switched_from") or {}, sw.get("contract"),
+                                       sw.get("short"), None, None, f"vetoed: {why}"))
+    except Exception as e:  # noqa: BLE001 — forensic only
+        log.warning("carry #%s: vetoed-switch line failed: %s", intent["id"], e)
+
+
 def work_carried(conn, *, config: dict, clock, provider, broker, run_id, chain_cache=None, shadow_provider=None,
                  market_open: bool, entries_ok: bool) -> int:
     """One pass over the carry intents (call after ``reconcile_pending``). Returns the number of attempts placed.
@@ -205,7 +277,8 @@ def work_carried(conn, *, config: dict, clock, provider, broker, run_id, chain_c
         if now >= until or win.get("killed"):   # past its cancel time, or killed under KILL (#391): wind it down
             filled = False
             for a in working:
-                info = cancel_and_settle(broker, a["order_id"]) if a["order_id"] else {"state": "canceled"}
+                info = (cancel_and_settle(broker, a["order_id"], pos=a, now=now, conn=conn) if a["order_id"]
+                        else {"state": "canceled"})
                 if info is None:
                     filled = None   # outcome unknown: keep everything, retry on the next tick
                     break
@@ -230,7 +303,8 @@ def work_carried(conn, *, config: dict, clock, provider, broker, run_id, chain_c
             cur = working[-1]
             if int((rationale(cur).get("carry") or {}).get("step", 0)) >= k:
                 continue                                    # this step's order is working
-            info = cancel_and_settle(broker, cur["order_id"]) if cur["order_id"] else {"state": "canceled"}
+            info = (cancel_and_settle(broker, cur["order_id"], pos=cur, now=now, conn=conn) if cur["order_id"]
+                    else {"state": "canceled"})
             if info is None:
                 continue                                    # can't confirm it's gone: never risk a second order
             if info["state"] == "filled":
@@ -249,18 +323,21 @@ def work_carried(conn, *, config: dict, clock, provider, broker, run_id, chain_c
         res = run_paper_cycle(config=config, conn=conn, clock=clock, provider=provider, broker=broker,
                               themes=[theme], run_id=run_id, chain_cache=chain_cache, shadow_provider=shadow_provider,
                               walk={theme.symbol: {"intent_id": int(intent["id"]), "step": k,
-                                                   "fraction": k / cfg["steps"]}})
+                                                   "fraction": k / cfg["steps"],
+                                                   "prev": _prior(intent, attempts)}})   # #546: record-only
         if res.opened:
             placed += 1
             continue
         if res.errors:
             continue                                        # transient (feed, network): retry on the next tick
-        row = conn.execute("SELECT decision FROM convexity_eval WHERE symbol = ? ORDER BY id DESC LIMIT 1",
+        row = conn.execute("SELECT decision, reasons FROM convexity_eval WHERE symbol = ? ORDER BY id DESC LIMIT 1",
                            (intent["symbol"],)).fetchone()
         why = ("halted" if res.halted else (row[0] if row else "vetoed"))
         state.drop_convexity_position(conn, int(intent["id"]), reason=f"carry_veto:{why}")
         _page("REAL-BOOK ORDER NOT FILLED",
               f"#{intent['id']} {intent['symbol']}: carry dropped at re-gate ({why}); nothing submitted.")
+        if row is not None and not res.halted:   # record-only, after the intent has ended: it can never keep it alive
+            _log_vetoed_switch(intent, k, row, why)
     return placed
 
 
@@ -273,7 +350,8 @@ def _wind_down(conn, broker, clock) -> None:
         for a in _attempts(conn, intent):
             if a["status"] != "pending":
                 continue
-            info = cancel_and_settle(broker, a["order_id"]) if a["order_id"] else {"state": "canceled"}
+            info = (cancel_and_settle(broker, a["order_id"], pos=a, now=clock.now(), conn=conn) if a["order_id"]
+                    else {"state": "canceled"})
             if info is None:
                 unsure = True
             elif info["state"] == "filled":

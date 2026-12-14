@@ -105,11 +105,11 @@ def _signed_ref_returns(market, symbol, direction, anchor: datetime, now: dateti
     """Per-horizon SIGNED reference return for one name from ``anchor`` (the §6 terminal guard reused per
     horizon; bullish = raw underlying return, bearish = negated). Cache-only: a missing entry/forward
     series → all None (unresolved, never fabricated)."""
-    entry = market.latest_price(symbol, anchor)
     out: dict[int, float | None] = {h: None for h in horizons}
-    if entry is None or entry <= 0:
-        return out
-    try:
+    try:   # both reads inside the guard (#552): a name with no cached bars (delisted ATKR) is unresolved
+        entry = market.latest_price(symbol, anchor)
+        if entry is None or entry <= 0:
+            return out
         fwd = [b["close"] for b in market.cache.read_between("bars", symbol, anchor, now)
                if _bar_after(b, anchor)]
     except Exception:  # noqa: BLE001 — CacheMiss / missing name → unresolved, never a fetch

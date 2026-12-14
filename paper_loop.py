@@ -16,10 +16,11 @@ from __future__ import annotations
 
 import logging
 from dataclasses import dataclass, field
+from datetime import datetime
 
 import clusters
 import state
-from broker import Broker, make_client_order_id
+from broker import Broker, guard_found_order, make_client_order_id
 from clock import Clock
 from convexity_data import ChainProvider
 from convexity_gate import is_cheap_convexity, realized_vol
@@ -146,7 +147,12 @@ def run_paper_cycle(
     ``walk`` (#386, the carry-over): ``{symbol: {"intent_id", "step", "fraction"}}`` for a carried entry's
     next-session attempt. That theme goes through EVERY check below exactly as an L1 entry does; only the limit
     differs (``mid + fraction × (ask − mid)``, never above the ask), its order id gets a ``-c<step>`` suffix and
-    its rationale records the carry. ``None`` = the ordinary L1 path, unchanged.
+    its rationale records the carry. ``None`` = the ordinary L1 path, unchanged. An optional ``"prev"``
+    (``{"id", "contract", "short", "qty", "limit", "expiry"}``, #546) is the previous attempt's (or the L1's)
+    contract: when this attempt selects a different one, the attempt's eval rows record ``selection.carry_switch``
+    (so a re-selection that ends in a veto is still on file), a placed attempt's rationale records
+    ``carry.switched_from``, and one INFO line is logged. It feeds the record only; it never changes what is
+    selected, sized, priced or vetoed.
     """
     result = CycleResult()
     as_of_dt = clock.now()
@@ -259,7 +265,7 @@ def run_paper_cycle(
                 as_of=as_of, as_of_dt=as_of_dt, as_of_iso=as_of_iso, run_id=run_id,
                 result=result, chain_cache=chain_cache,
                 shadow_provider=shadow_provider, dualread_veto_active=dualread_veto_active,
-                walk=(walk or {}).get(theme.symbol),
+                walk=(walk or {}).get(theme.symbol), clock=clock,
             )
             if is_backfill and result.opened > opened_before:
                 backfill_left -= 1
@@ -332,10 +338,103 @@ def _quote(c) -> dict:
     return {"bid": bid, "ask": ask, "mid": round(mid, 4) if mid else None, "spread_pct": spr}
 
 
+def _carry_switch(prev, contract: str, short: str | None, expiry, as_of, gate: dict, *,
+                  short_known: bool = True) -> dict | None:
+    """#546 (operator's option A, 2026-12-07): a carry step may re-select its contract; when the contract (or a
+    vertical's short leg) differs from ``prev`` (the previous attempt's, or the L1's), return what it switched from
+    (``id``, ``contract``, ``qty``, ``limit``, the ``short`` leg when there was one, as plain str/int/float) and a
+    ``reason``; None when it is the same, or ``prev`` is absent. ``short_known=False`` (before the vertical step
+    has run) compares the long contract only. Record-only: it never raises and never feeds a decision."""
+    try:
+        if not prev:
+            return None
+        p_long, p_short = _s(prev.get("contract")), _s(prev.get("short"))
+        if p_long == contract and (not short_known or p_short == (short or None)):
+            return None
+        out = {"id": _i(prev.get("id")), "contract": p_long, "qty": _i(prev.get("qty")), "limit": _f(prev.get("limit"))}
+        if p_short:
+            out["short"] = p_short
+        reason = "re-selection"
+        if short_known and bool(p_short) != bool(short):
+            reason = "structure: vertical → naked" if p_short else "structure: naked → vertical"
+        elif p_long == contract:
+            reason = "re-selection (short leg)"
+        else:
+            try:   # the reason is a best-effort label; an unreadable expiry leaves the plain "re-selection"
+                old_exp = datetime.fromisoformat(str(prev.get("expiry"))[:10]).date()
+                dte, lo, hi = ((old_exp - as_of).days, int(gate.get("tenor_min_days", 180)),
+                               int(gate.get("tenor_max_days", 365)))
+                if dte < lo:
+                    reason = f"tenor floor: {dte}d < {lo}d"
+                elif dte > hi:
+                    reason = f"tenor ceiling: {dte}d > {hi}d"
+                else:
+                    reason = "re-selection (strike)" if old_exp == expiry else "re-selection (expiry)"
+            except (TypeError, ValueError):
+                pass
+        out["reason"] = reason
+        return out
+    except Exception as e:  # noqa: BLE001 — the switch record is forensic only
+        log.warning("carry switch record failed (%s): %s", contract, e)
+        return None
+
+
+def _s(v) -> str | None:
+    return None if v is None or v == "" else str(v)
+
+
+def _i(v) -> int | None:
+    try:
+        return int(v)
+    except (TypeError, ValueError):
+        return None
+
+
+def _f(v) -> float | None:
+    try:
+        return float(v)
+    except (TypeError, ValueError):
+        return None
+
+
+def switch_line(intent_id, step, switch: dict, contract: str, short: str | None, qty, limit, outcome: str) -> str:
+    """The one INFO line a carry switch logs (#546): ``carry switch #<intent> step <k>: <old> → <new> (<reason>)``."""
+    def px(v) -> str:
+        v = _f(v)
+        return "?" if v is None else f"{v:.2f}"
+    return (f"carry switch #{intent_id} step {step}: {legs(switch.get('contract'), switch.get('short'))} "
+            f"{switch.get('qty')}x@{px(switch.get('limit'))} → {legs(contract, short)}"
+            + (f" {qty}x@{px(limit)}" if qty is not None else "")
+            + f" ({switch.get('reason')}) [{outcome}, from #{switch.get('id')}]")
+
+
+def legs(contract, short=None) -> str:
+    """A structure's legs as one label: ``C`` for a naked contract, ``+C/-S`` for a vertical."""
+    return f"+{contract}/-{short}" if short else str(contract)
+
+
+def _with_switch(selection: dict | None, switch: dict | None, walk: dict | None, contract: str,
+                 short: str | None, *, short_known: bool) -> dict | None:
+    """The eval row's ``selection`` with the carry switch folded in (#546 review F1), so a re-selection that ends in
+    a veto still leaves the contract it selected and what it replaced in the survivorship log."""
+    try:
+        if switch is None or walk is None:
+            return selection
+        sel = {"of": _i(walk.get("intent_id")), "step": _i(walk.get("step")), "contract": _s(contract),
+               "switched_from": switch}
+        if short_known:
+            sel["short"] = _s(short)
+        return {**(selection or {}), "carry_switch": sel}
+    except Exception as e:  # noqa: BLE001 — record-only
+        log.warning("carry switch selection record failed: %s", e)
+        return selection
+
+
 def _process_theme(
     theme: Theme, *, config, conn, provider, broker, eligibility, account_equity, gate, book,
     cluster_map, cluster_fraction, as_of, as_of_dt, as_of_iso, run_id, result: CycleResult,
     chain_cache=None, shadow_provider=None, dualread_veto_active=False, walk: dict | None = None,
+    clock: Clock | None = None,
 ) -> None:
     # Correlation-cluster exposure cap (PREREG §5 amendment) — COARSE check FIRST, before the slot
     # reservation: a structurally-full cluster records the structural ``veto-cluster-cap`` (the true
@@ -397,7 +496,7 @@ def _process_theme(
         as_of=as_of,
         underlying_price=underlying_price,
         underlying_symbol=theme.symbol,
-        require_otm_side=bool(gate.get("otm_side_guard", False)), min_otm_moneyness=float(gate.get("min_otm_moneyness", 0.0) or 0.0),
+        require_otm_side=bool(gate.get("otm_side_guard", False)), min_otm_moneyness=float(gate.get("min_otm_moneyness", 0.0) or 0.0), max_otm_moneyness=float(gate.get("max_otm_moneyness", 0.0) or 0.0),
         tenor_min_days=int(gate.get("tenor_min_days", 180)),
         tenor_max_days=int(gate.get("tenor_max_days", 365)),
         target_moneyness=float(gate.get("target_moneyness", 0.25)),
@@ -419,6 +518,13 @@ def _process_theme(
     if selection:
         log.info("Strike fallback %s: chose %s; nearer refused %s", theme.symbol, structure.contract.symbol,
                  "; ".join(f"{sym} ({', '.join(why)})" for sym, why in structure.refused_nearer))
+    # #546: a carry step that re-selects records the switch on every row this evaluation writes (record-only). The
+    # short leg is unknown until the vertical step, so until then only the long contract is compared.
+    prev, base_selection, switch = (walk or {}).get("prev"), selection, None
+    if prev:
+        switch = _carry_switch(prev, structure.contract.symbol, None, structure.contract.expiry, as_of, gate,
+                               short_known=False)
+        selection = _with_switch(base_selection, switch, walk, structure.contract.symbol, None, short_known=False)
 
     # 2. The IV / cheap-convexity gate (the hard veto).
     verdict = is_cheap_convexity(
@@ -502,6 +608,10 @@ def _process_theme(
             reasons=[f"naked contract over the per-name cap and no vertical: {vwhy}"], selection=selection,
         )
         return
+    if prev:   # the structure is now settled (naked or vertical): compare both legs
+        short_sym = vert.short.symbol if vert is not None else None
+        switch = _carry_switch(prev, structure.contract.symbol, short_sym, structure.contract.expiry, as_of, gate)
+        selection = _with_switch(base_selection, switch, walk, structure.contract.symbol, short_sym, short_known=True)
 
     # 3. Sizing under the frozen caps. FINE cluster check first — a cluster with room but < one
     # contract records the structural veto-cluster-cap (not a generic veto-sizing); otherwise the
@@ -607,6 +717,8 @@ def _process_theme(
             contract_symbol=structure.contract.symbol, qty=sizing.contracts, side="buy",
             limit_price=entry_px, client_order_id=coid,
         )
+    sent_at = (clock.now() if clock is not None else as_of_dt).isoformat()   # when the submit returned (#554)
+    fill = guard_found_order(conn, fill, what=structure.contract.symbol)   # #554 review
     if not fill.filled:
         result.vetoed += 1
         state.record_convexity_eval(
@@ -649,6 +761,8 @@ def _process_theme(
                                  "short_quote": _quote(vert.short)}
     if walk is not None:
         rationale["carry"] = {"of": walk.get("intent_id"), "step": int(walk.get("step", 0)), "limit": entry_px}
+        if switch is not None:
+            rationale["carry"]["switched_from"] = switch
     pos_id = state.record_convexity_position(
         conn, run_id=run_id, opened_at=as_of_iso, theme=theme.name, symbol=theme.symbol,
         direction=theme.direction, structure_kind=structure.kind,
@@ -661,6 +775,17 @@ def _process_theme(
         short_contract_symbol=(vert.short.symbol if vert is not None else None),
         short_strike=(vert.short.strike if vert is not None else None),
     )
+    if getattr(fill, "unknown", False):   # #554 review: journalled under its reference, dated at the send
+        state.note_unknown_submit(conn, pos_id, ref=str(fill.order_id), at=sent_at)
+        from clock import et_date
+        from monitor import _page_once
+
+        # paged once per ET day per position — a carry attempt pages on its intent, so a degraded venue retried
+        # every tick is one page a day, not one per attempt
+        page_row = {"id": int(walk["intent_id"])} if walk is not None and walk.get("intent_id") else {"id": pos_id}
+        _page_once(conn, {**page_row, "contract_symbol": structure.contract.symbol},
+                   et_date(datetime.fromisoformat(sent_at)), "ORDER OUTCOME UNKNOWN",
+                   f"#{pos_id} {structure.contract.symbol}: {fill.note}")
     # Link the council proposal to the position it became (T2 forward-scoring substrate).
     if theme.proposal_id is not None:
         state.link_proposal_position(conn, theme.proposal_id, pos_id)
@@ -683,6 +808,13 @@ def _process_theme(
         sizing.contracts, structure.contract.symbol, fill.price,
         structure.moneyness * 100, structure.dte, theme.thesis[:60],
     )
+    if walk is not None and switch is not None:
+        try:   # record-only: a formatting fault must never reach the per-theme error path (a retried carry step)
+            log.info("%s", switch_line(walk.get("intent_id"), walk.get("step"), switch, structure.contract.symbol,
+                                       vert.short.symbol if vert is not None else None, sizing.contracts, entry_px,
+                                       f"attempt #{pos_id}"))
+        except Exception as e:  # noqa: BLE001
+            log.warning("carry switch line failed: %s", e)
     # A real order is resting at the broker: page it as it happens (2026-10-27 — HL's first above-floor order since
     # July was submitted and cancelled unfilled 12 minutes later, and the operator learned of it from the grade).
     if pending and (walk is None or int(walk.get("step", 0)) == 0):   # a carry pages its first attempt only

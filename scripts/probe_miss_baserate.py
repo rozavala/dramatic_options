@@ -25,7 +25,7 @@ import miss_baserate as mb  # noqa: E402
 from config_loader import load_config, require_alpaca_credentials  # noqa: E402
 from convexity_data import AlpacaChainProvider  # noqa: E402
 from convexity_gate import is_cheap_convexity, realized_vol  # noqa: E402
-from data.alpaca_client import AlpacaClient  # noqa: E402
+from data.alpaca_client import AlpacaClient, alpaca_timeout, with_request_timeout  # noqa: E402
 from feeds import to_equity_feed, to_option_feed  # noqa: E402
 from structure import contract_eligible, select_structure  # noqa: E402
 
@@ -39,7 +39,7 @@ args = ap.parse_args()
 
 config = load_config()
 api_key, secret_key = require_alpaca_credentials(config)
-client = AlpacaClient(api_key, secret_key, paper=True)
+client = AlpacaClient(api_key, secret_key, paper=True, timeout=alpaca_timeout(config))
 gate = config["convexity_gate"]
 elig_c = config["eligibility"]["live"]
 universe = sorted({s.upper() for b, ms in config["universe"]["themes"].items()
@@ -82,7 +82,7 @@ def cmd_init() -> None:
     from alpaca.trading.client import TradingClient
     from alpaca.trading.enums import AssetClass, AssetExchange, AssetStatus
     from alpaca.trading.requests import GetAssetsRequest
-    tc = TradingClient(api_key, secret_key, paper=True)
+    tc = with_request_timeout(TradingClient(api_key, secret_key, paper=True), alpaca_timeout(config))
     assets = tc.get_all_assets(GetAssetsRequest(status=AssetStatus.ACTIVE, asset_class=AssetClass.US_EQUITY))
     ok_ex = {AssetExchange.NASDAQ, AssetExchange.NYSE, AssetExchange.AMEX}
     pool = [a.symbol for a in assets
@@ -144,7 +144,7 @@ def cmd_sweep() -> None:
                                            # PREREG_MISS_BASERATE §7 (2026-10-25): the gate of record's side guard
                                            require_otm_side=bool(gate.get("otm_side_guard", False)),
                                            # PREREG_MISS_BASERATE §8 (2026-11-05): the floor — the gate of record's 15% minimum moneyness (#425)
-                                           min_otm_moneyness=float(gate.get("min_otm_moneyness", 0.0) or 0.0))
+                                           min_otm_moneyness=float(gate.get("min_otm_moneyness", 0.0) or 0.0), max_otm_moneyness=float(gate.get("max_otm_moneyness", 0.0) or 0.0))
                 if s is None:
                     rows.append(mb.SweepRow(stamp, key, cohort, direction, 0, None, float(spot), gate_feed))
                     continue
