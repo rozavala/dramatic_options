@@ -75,6 +75,9 @@ def _sandbox_helper(root: Path, systemctl: Path | None = None, home: Path | None
                      # #541's arming marker: in the sandbox, ``root``/etc/live-armed owned by this uid (absent until
                      # a test arms it with _arm)
                      ('LIVE_MARKER="/etc/dramatic-options/live-armed"', f'LIVE_MARKER="{root / "etc" / "live-armed"}"'),
+                     # the box identity file: ``root``/etc/box (written by _arm as a valid PROD box unless told not to)
+                     ('LIVE_BOX_FILE="/etc/dramatic-options/box"', f'LIVE_BOX_FILE="{root / "etc" / "box"}"'),
+                     ('LIVE_BOX_OWNER_UID=0', f'LIVE_BOX_OWNER_UID={os.getuid()}'),
                      ('LIVE_MARKER_OWNER_UID=0', f'LIVE_MARKER_OWNER_UID={os.getuid()}')):
         assert text.count(old) == 1, old
         text = text.replace(old, new)
@@ -112,13 +115,22 @@ def h(tmp_path):
     return _sandbox_helper(tmp_path / "h")
 
 
-def _arm(dst: Path, content: str = "PROD\n", file_mode: int = 0o644, dir_mode: int = 0o755) -> Path:
-    """Write the sandbox helper's marker (``<root>/etc/live-armed``; ``dst`` is ``<root>/dst``)."""
+def _arm(dst: Path, content: str = "PROD\n", file_mode: int = 0o644, dir_mode: int = 0o755,
+         box: str | None = "PROD\n", box_mode: int = 0o644) -> Path:
+    """Write the sandbox helper's marker (``<root>/etc/live-armed``; ``dst`` is ``<root>/dst``) and, unless ``box`` is
+    None, its box identity file (``<root>/etc/box``)."""
     etc = dst.parent / "etc"
     etc.mkdir(exist_ok=True)
+    etc.chmod(0o755)
     marker = etc / "live-armed"
     marker.write_text(content)
     marker.chmod(file_mode)
+    if box is not None:
+        b = etc / "box"
+        if b.is_symlink() or b.exists():
+            b.unlink()
+        b.write_text(box)
+        b.chmod(box_mode)
     etc.chmod(dir_mode)
     return marker
 
@@ -704,7 +716,8 @@ def run_deploy(tmp_path: Path, *, helper: bool, templates: dict[str, str] | None
     for lib in ("live_arming.sh", "predeploy_guard.sh"):          # #541's arming scripts, once deploy.sh sources them
         if (REPO / "scripts" / lib).exists():
             body = (REPO / "scripts" / lib).read_text().replace(
-                'LIVE_MARKER="/etc/dramatic-options/live-armed"', f'LIVE_MARKER="{sandbox}/no-marker"')
+                'LIVE_MARKER="/etc/dramatic-options/live-armed"', f'LIVE_MARKER="{sandbox}/no-marker"').replace(
+                'LIVE_BOX_FILE="/etc/dramatic-options/box"', f'LIVE_BOX_FILE="{sandbox}/no-box"')
             (repo / "scripts" / lib).write_text(body)
     (repo / "scripts" / "dashboard_web_run.sh").write_text("#!/bin/sh\n")
     (repo / "orchestrator.py").write_text("")
@@ -845,3 +858,111 @@ def test_with_the_helper_stop_and_disable_go_one_unit_per_call():
     calls = [ln for ln in out.stdout.splitlines() if ln.startswith("CALL")]
     assert calls == ["CALL stop a.timer", "CALL stop b.timer", "CALL stop a.service", "CALL stop d.service",
                      "CALL stop w.service", "CALL disable --now a.timer", "CALL disable --now b.timer"], calls
+
+
+# ── #541 follow-up: `--live` also needs the root-owned box identity file to say PROD ────────────────────────────────
+def _box_helper(tmp_path: Path, owner_uid: int | None = None) -> tuple[Path, Path, Path]:
+    """The sandbox helper with its box identity file moved to ``<root>/boxetc/box`` (its own directory, so the
+    directory checks are the box's alone); ``owner_uid`` replaces the box owner constant → (helper, dst, box)."""
+    helper, dst, _ = _sandbox_helper(tmp_path / "h")
+    boxdir = dst.parent / "boxetc"
+    boxdir.mkdir()
+    boxdir.chmod(0o755)
+    old = f'LIVE_BOX_FILE="{dst.parent / "etc" / "box"}"'
+    text = helper.read_text()
+    assert text.count(old) == 1
+    text = text.replace(old, f'LIVE_BOX_FILE="{boxdir / "box"}"')
+    if owner_uid is not None:
+        text = text.replace(f"LIVE_BOX_OWNER_UID={os.getuid()}", f"LIVE_BOX_OWNER_UID={owner_uid}")
+    helper.write_text(text)
+    _arm(dst, box=None)
+    return helper, dst, boxdir / "box"
+
+
+def _write_helper_box(box: Path, content: str = "PROD\n", mode: int = 0o644) -> Path:
+    box.write_text(content)
+    box.chmod(mode)
+    return box
+
+
+@pytest.mark.parametrize("content", ["PROD\n", "PROD", "PROD  \n", "PROD\n\n"])
+def test_a_prod_box_file_lets_live_install(tmp_path, content):
+    helper, dst, box = _box_helper(tmp_path)
+    _write_helper_box(box, content)
+    body = _render(L1, "PROD", live=True)
+    r = _run(helper, "install", L1, stdin=body)
+    assert r.returncode == 0, r.stderr
+    assert (dst / L1).read_text() == body
+
+
+_BAD_HELPER_BOX = {   # content, file mode, dir mode, the reason that must be named
+    "absent": (None, 0o644, 0o755, "no box identity file at"),
+    "says DEV (a PROD marker copied to DEV)": ("DEV\n", 0o644, 0o755, "does not say 'PROD'"),
+    "extra content on the line": ("PROD DEV\n", 0o644, 0o755, "does not say 'PROD'"),
+    "a second line": ("PROD\nDEV\n", 0o644, 0o755, "is not exactly one line"),
+    "empty": ("", 0o644, 0o755, "is not exactly one line"),
+    "group-writable": ("PROD\n", 0o664, 0o755, "box is group- or other-writable"),
+    "other-writable": ("PROD\n", 0o646, 0o755, "box is group- or other-writable"),
+    "dir group-writable": ("PROD\n", 0o644, 0o775, "boxetc is group- or other-writable"),
+    "owner-only readable": ("PROD\n", 0o600, 0o755, "is not other-readable"),
+    "group- but not other-readable": ("PROD\n", 0o640, 0o755, "is not other-readable"),
+    "dir not other-searchable": ("PROD\n", 0o644, 0o750, "is not other-searchable"),
+}
+
+
+@pytest.mark.parametrize("case", sorted(_BAD_HELPER_BOX))
+def test_live_is_refused_under_a_bad_box_file(tmp_path, case):
+    content, fmode, dmode, why = _BAD_HELPER_BOX[case]
+    helper, dst, box = _box_helper(tmp_path)
+    if content is not None:
+        _write_helper_box(box, content, fmode)
+    box.parent.chmod(dmode)
+    r = _run(helper, "install", L1, stdin=_render(L1, "PROD", live=True))
+    assert r.returncode == 2 and "box identity check" in r.stderr and why in r.stderr, r.stderr
+    assert not (dst / L1).exists()
+
+
+def test_live_is_refused_under_a_symlinked_box_file(tmp_path):
+    helper, dst, box = _box_helper(tmp_path)
+    real = _write_helper_box(tmp_path / "real-box")
+    box.symlink_to(real)
+    r = _run(helper, "install", L1, stdin=_render(L1, "PROD", live=True))
+    assert r.returncode == 2 and "box identity file" in r.stderr and "is a symlink" in r.stderr, r.stderr
+
+
+def test_live_is_refused_when_the_box_file_is_a_directory(tmp_path):
+    helper, dst, box = _box_helper(tmp_path)
+    box.mkdir()
+    r = _run(helper, "install", L1, stdin=_render(L1, "PROD", live=True))
+    assert r.returncode == 2 and "not a regular file" in r.stderr, r.stderr
+
+
+def test_live_is_refused_when_the_box_files_directory_is_a_symlink(tmp_path):
+    helper, dst, box = _box_helper(tmp_path)
+    real = tmp_path / "real-boxetc"
+    real.mkdir(mode=0o755)
+    _write_helper_box(real / "box")
+    box.parent.rmdir()
+    box.parent.symlink_to(real)
+    r = _run(helper, "install", L1, stdin=_render(L1, "PROD", live=True))
+    assert r.returncode == 2 and "box identity file's directory" in r.stderr and "symlink" in r.stderr, r.stderr
+
+
+def test_live_is_refused_when_the_box_file_is_not_owned_by_the_owner_uid(tmp_path):
+    helper, dst, box = _box_helper(tmp_path, owner_uid=0 if os.getuid() != 0 else 1)
+    _write_helper_box(box)
+    r = _run(helper, "install", L1, stdin=_render(L1, "PROD", live=True))
+    assert r.returncode == 2 and "box identity check" in r.stderr and "owned by uid" in r.stderr, r.stderr
+
+
+def test_the_box_file_never_matters_without_live(tmp_path):
+    helper, dst, box = _box_helper(tmp_path)
+    _write_helper_box(box, "DEV\n")
+    assert _run(helper, "install", L1, stdin=_render(L1, "PROD")).returncode == 0
+    assert _run(helper, "install", L1, stdin=_render(L1, "DEV")).returncode == 0
+
+
+def test_the_helper_box_constants_are_root_and_the_fixed_path():
+    text = HELPER.read_text()
+    assert text.count('\nLIVE_BOX_FILE="/etc/dramatic-options/box"\n') == 1
+    assert text.count("\nLIVE_BOX_OWNER_UID=0\n") == 1
