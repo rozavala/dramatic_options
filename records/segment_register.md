@@ -95,7 +95,9 @@ A `frame_version` move is dated at the first run of any kind that carries it, wh
 | run #1914 | 11-03 | #1918 (11-03) | `frame_version` | → `f86f37a0bd4f` | PR #415, ranked backfill enabled (`records/2026-11-03_backfill_enabling.md`) | risk frame (entry path) |
 | run #1938 | 11-05 | #1952 (11-05) | `frame_version` | → `880e893e1660` | PR #425 (#416), the 15% minimum moneyness (operator word 11-04) | gate (wing selection) |
 | run #2038 | 11-12 | #2038 | `quote_filter` | + restate_v1 | PR #426 (#421), restate_v1 (PREREG_FORWARD_CATALYST_GROUNDING §13). The last unscheduled boundary | council final convictions |
-| run #2314 | 12-06 | Mon 12-07 L1 (not yet run at the W49 review) | `frame_version` | → `a4f963302d10` | PR #510 (#504), the 40% maximum moneyness (operator word 11-16); boundary B, merged 12-05. First carried by the 12-06 L0 | gate (wing selection) |
+| run #2314 | 12-06 | #2329 (12-07) | `frame_version` | → `a4f963302d10` | PR #510 (#504), the 40% maximum moneyness (operator word 11-16); boundary B, merged 12-05. First carried by the 12-06 L0 | gate (wing selection) |
+| run #2329 | 12-07 | #2329 | `backfill` | (none) → held_excluded_v1 | PR #525 (#471, operator word 11-18): held names leave the backfill pool before ranking; boundary B, merged 12-05. The key starts here. Recorded by the W50 review | council slate (backfill pool) |
+| run #2329 | 12-07 | #2329 | `null_exits` | (none) → closed_tick_mark_only_v1+sellable_bid_pt_v1 | PR #526 (#477 + #537, operator words 11-18/11-19): the null books skip closed-market exits, and a profit-take needs a sellable bid ≥ `min_close_bid`; boundary B, merged 12-05. The key starts here. Recorded by the W50 review | null books (exits) |
 
 **Not stamped, so not in the table.**
 - Universe membership with no cluster-map change (ATKR removed 2026-11-09; `records/2026-11-09_atkr_removal.md`).
@@ -122,11 +124,11 @@ and #515, as of 2026-11-18; the stamps below were verified on the batch merge of
 `4fc9ab0` on 2026-11-21.
 - `frame_version`: `frame-880e893e1660` → `frame-a4f963302d10`, the 40% maximum moneyness (#504, PR #510). The only
   frame move in the batch. **In `runs` from #2314 (the 12-06 L0); row above (W49).**
-- `model_mix` key `null_exits` = `closed_tick_mark_only_v1+sellable_bid_pt_v1` (PR #526): the null books skip
-  closed-market exits (#477), and a profit-take in every book needs a sellable bid ≥ `min_close_bid` (#537, operator
-  answer 2026-11-19).
-- `model_mix` key `backfill` = `held_excluded_v1` (PR #525): held names leave the backfill pool before ranking (#471).
+- `model_mix` key `null_exits` = `closed_tick_mark_only_v1+sellable_bid_pt_v1` (PR #526). **In `runs` from #2329
+  (the 12-07 L1); row above (W50).**
+- `model_mix` key `backfill` = `held_excluded_v1` (PR #525). **In `runs` from #2329 (the 12-07 L1); row above (W50).**
 - The orphaned-position path (#444; PREREG_REAL_MONEY_BROKER §3c). It is execution only; no stamp move is expected.
 - `council.repeat_probe` switched on (§10.12). It is a post-L1 unit with its own segment, 12-07 → 12-18.
-- The model refresh, only if its PR and the price checks are ready. It must land at the 12-07 L1 itself or after
+- The model refresh **did not ride 12-07**; it waits until after the 12-18 look (the next boundary is the first
+  Monday of January, 2027-01-04). The model refresh, only if its PR and the price checks are ready. It must land at the 12-07 L1 itself or after
   12-18: any `model_mix` change inside 12-07 → 12-18 stops the §10.12 probe's segment for good.
