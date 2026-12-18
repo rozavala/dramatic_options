@@ -194,11 +194,12 @@ across-session agreement. Stamped per-run via `runs.data_feed` (migration 0013).
 
 > **SUPERSESSION NOTE (2026-12-17, dated — operator word, option A on #583; the sentence above is left visible):**
 > "`option_monitor` stays free" now covers the MARKS only. The real book's exit decisions and sell prices (the
-> sellable-bid / bid-floor test, the SELL_TO_CLOSE limit, a vertical's close credit) read a new role,
-> `data_feed.option_exit = "opra"`, falling back per contract to the indicative quote (logged, counted
-> `exit_feed_fallback`) when OPRA is unusable. Marks, P&L, drawdown, the exit triggers, the null books and every
-> frozen threshold are unchanged. Effective at the Mon 2027-01-04 L1; stamped by `runs.data_feed`. Full text:
-> `PREREG_DATA_FEED_OPRA_SEQUENCING.md` §9.
+> bid-floor test, the SELL_TO_CLOSE limit, a vertical's close credit) read a new role, `data_feed.option_exit =
+> "opra"`; a profit-take needs both the triggering indicative quote's bid (#537, kept) and the OPRA bid to clear
+> `min_close_bid`. An unusable OPRA quote (lapse, error, empty, not two-sided, stale) falls back per position to the
+> indicative quote (logged, counted `exit_feed_fallback`). Marks, P&L, drawdown, the exit triggers, the null books and
+> every frozen threshold are unchanged. Effective from the first L2 tick after the 2027-01-02/03 deploy (Mon 01-04
+> 09:00 ET); stamped by `runs.data_feed`. Full text: `PREREG_DATA_FEED_OPRA_SEQUENCING.md` §9.
 
 ## 5. Risk frame (frozen) — FIRST-CLASS; the discipline
 

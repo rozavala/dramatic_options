@@ -185,25 +185,32 @@ free feed (risk marking degrades-and-continues; never blinded).
 
 ## 9. Amendment 2026-12-17 — the real book's exits read OPRA; marks stay free (#583, option A)
 
-*Operator word 2026-12-17 ("let's do A on #583"); written 2026-12-18. §7's last sentence ("The L2 monitor stays pinned
-to the free feed") and `PREREG_THEMATIC_CONVEXITY.md`'s 2026-06-08 note ("`option_monitor` stays free") are left
-visible; this amendment narrows them.*
+*Operator word 2026-12-17 ("let's do A on #583"); written 2026-12-18, revised after the #584 review. §7's last sentence
+("The L2 monitor stays pinned to the free feed") and `PREREG_THEMATIC_CONVEXITY.md`'s 2026-06-08 note
+("`option_monitor` stays free") are left visible; this amendment narrows them.*
 
 **What changes.** A new role, `config.data_feed.option_exit = "opra"`, validated like the others (an unknown value
-fails closed at load). The real book's EXIT decisions and sell prices read it:
-- the profit-take's sellable-bid test (`mark_bound.sellable_bid`, #537) and the deferred time-stop's count
-  (`monitor._sellable`, #558);
-- the single leg's bid-floor test (`bid_clears_floor`, #563) and its SELL_TO_CLOSE limit (the bid);
-- a vertical's long-leg bid test and its close credit (long bid − short ask, both legs).
+fails closed at load). The real book's exit decisions and sell prices read it:
+- every exit's bid-floor test (`bid_clears_floor`, #563) and its SELL_TO_CLOSE limit (the bid), the deferred
+  time-stop's sellable count (`monitor._sellable`, #558), and a vertical's long-leg bid test and close credit (long
+  bid − short ask). This is the D1 fix: a time-stop on a contract OPRA bids at or above `min_close_bid` sells there.
+- **A profit-take needs BOTH bids** to clear `min_close_bid` (0.05, unchanged): the bid of the quote that triggered it,
+  on the mark feed (indicative), and the OPRA bid; it sells at the OPRA bid. #537's junk-quote test
+  (`PREREG_FIXED_BASKET_NULL.md`, conformance note 2026-11-19, unchanged) is therefore **kept on the mark feed**, and
+  OPRA is an **additional** condition. Without it, a junk indicative quote (0.00/10.00 marking 5.00 on a $0.30 entry)
+  would trigger a 10× profit-take that the real OPRA bid (0.25) then sells, or that DRY_RUN books at 5.00. The trigger's
+  input (the mark) does not change; changing it needs the operator's word. Consequence, stated: the D1 quote pair
+  (indicative 0.01, OPRA 0.06) does not profit-take; it time-stops and sells at 0.06 once the time-stop is due.
 
 **What does not change.** `option_monitor` stays INDICATIVE: the mark, its no-arbitrage bound (#533), unrealized P&L,
 the drawdown tier and the kill rule's drawdown leg, and the profit-take / time-stop TRIGGERS (`mark ≥ multiple × entry`,
 DTE) all read it exactly as before. The DRY_RUN in-DB close still books at the mark. The null books (shadow, 3A, 3B)
 are unchanged: they mark, test and book on the indicative feed as before; they never reach the broker, so they do not
 share the real book's sell path, and keeping them on one feed keeps their record comparable across the boundary.
-`option_gate`, the dual-read, its tripwires and the `OPRA_REVERTED` latch (which governs `option_gate` only) are
-unchanged. Every frozen number (`min_close_bid` 0.05, the multiple, `time_stop_dte`) is unchanged; `frame_version` does
-not move (`data_feed` is outside what it hashes).
+`option_gate`, the dual-read and its tripwires are unchanged. The `OPRA_REVERTED` latch moves `option_gate` only: a
+latched run stamps `option_gate: indicative` beside `option_exit: opra`. Every frozen number (`min_close_bid` 0.05,
+the multiple, `time_stop_dte`) is unchanged; `frame_version` does not move (`data_feed` and `monitor` are outside what
+it hashes).
 
 **Why.** The first exit ever attempted (the #466 paper drill, D1, 2026-12-17 10:04 ET) refused to sell a sellable
 contract: SOFI261224C00013500 bid 0.06 / ask 0.07 on OPRA (the buy filled at 0.07) while indicative quoted 0.01 / 0.02
@@ -212,16 +219,35 @@ was a modelled quote, not the market. At the 12-17 close the six real positions'
 The exit decides a real sale, so it reads the tradable market; the marks are a monitoring series, so they stay where
 the record has them.
 
-**Fail-soft, never silent (the §7 principle, kept).** An OPRA exit quote that is unusable (an entitlement lapse, any
-read error, an empty chain, no quote for the contract, or a bid that is not a finite number ≥ 0) falls back, for that
-contract and that monitor pass, to the indicative quote (bid and mid together, so a derived ask never mixes feeds).
-Each fallback is a WARNING naming the contract and the reason, and is counted: `exit_feed_fallback` on the Monitor
-log line and, when non-zero, in the run's note. An OPRA lapse therefore never blinds risk monitoring and never stops
-an exit; unlike the gate, an exit is never vetoed for a feed. The OPRA chain is read only for a position whose exit
-triggered, so an ordinary tick costs nothing extra.
+**A usable OPRA quote.** OPRA is used for an exit only when its latest quote is two-sided and current: bid and ask are
+finite, `bid ≥ 0`, `ask > 0`, `ask ≥ bid` (a real 0.00 bid with an ask is the market: unsellable, never a fallback), and
+its timestamp is on today's ET date and at most `monitor.exit_quote_max_age_s` old (120 s; nor more than 5 s ahead of
+the clock). **120 s is a plumbing bound on a data read, not a strategy number**: it only decides which feed is read, and
+it lives in config beside the other monitor tunables. A vertical's two legs are tested together and read ONE feed: if
+either leg is unusable on OPRA, both are priced from indicative, never a mix.
 
-**Stamp and boundary.** Record-segmenting (a data-provenance change to the real book's exits): `runs.data_feed`
-gains `"option_exit": "opra"` on every run from the deploy. Effective at the **Mon 2027-01-04 L1** (scheduled boundary
-B), merged and deployed DEV on the 2027-01-02/03 weekend on the operator's "merge"; the first run after the deploy
-carries it. `records/segment_register.md` stages the row. No `model_mix` key and no `frame_version` move. To revert,
-set `option_exit` back to `"indicative"` by a dated edit (its own stamp move).
+**Fail-soft, never silent (the §7 principle, kept).** An unusable OPRA quote (an entitlement lapse, a timeout or any
+read error, an empty chain, no quote, 0/0, no ask, crossed, stale) falls back, for that position and that monitor
+pass, to the indicative quote (bid and mid together). It is never orphaned, paged or sold off the unusable quote. Each
+fallback is a WARNING naming the contract(s), both feeds and the reason, and is counted: `exit_feed_fallback` on the
+Monitor log line and, when non-zero, in the run's note (a nightly-grade finding). A vertical close priced off the mark
+because its legs give no positive credit is counted and warned the same way. An OPRA lapse therefore never blinds risk
+monitoring and never stops an exit; unlike the gate, an exit is never vetoed for a feed. The OPRA provider keeps the
+monitor's chain-pull breaker (`mark_failure_budget`), so an outage costs at most that many timeouts a pass.
+
+**The record of every exit evaluation.** Each triggered real exit (sold, orphaned, deferred, or a profit-take refused)
+writes `rationale.exit_quote` (the trigger, the exit feed used, and both feeds' bid, ask and timestamp per leg; the
+latest evaluation, so a closed row keeps the one that priced its sale) and an `EXIT QUOTES` log line. The sell, orphan
+and vertical-close log lines name the feed. Wide OPRA quotes (e.g. 0.05/3.00 against a 1.00 mark) are not given a
+threshold here: the record from 01-04 sizes them first (deferral, #585).
+
+**When OPRA is read.** Only for a position whose exit triggered this tick: a profit-take or a time-stop, which includes
+every open-market tick of an orphaned row (its time-stop re-triggers until expiry). A `closing` row is reconciled
+against its order, which reads no quote. An ordinary tick pulls no OPRA chain.
+
+**Stamp and boundary.** Record-segmenting (a data-provenance change to the real book's exits): `runs.data_feed` gains
+`"option_exit": "opra"` on every run from the deploy. Merged and deployed DEV on the 2027-01-02/03 weekend on the
+operator's "merge" (boundary B), so it is **effective from the first L2 tick after that deploy (Mon 2027-01-04 09:00 ET)**:
+the morning's L2 exits read OPRA before the 01-04 council L1. Nothing in the code is date-gated; merging is the switch.
+`records/segment_register.md` stages the row. No `model_mix` key and no `frame_version` move. To revert, set
+`option_exit` back to `"indicative"` by a dated edit (its own stamp move).

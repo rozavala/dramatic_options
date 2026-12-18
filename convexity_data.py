@@ -17,9 +17,10 @@ from __future__ import annotations
 
 import logging
 import math
-from datetime import date, datetime, timedelta
+from datetime import UTC, date, datetime, timedelta
 from typing import Protocol
 
+from clock import et_date
 from convexity_gate import Contract
 from options_tradability import parse_osi
 
@@ -179,7 +180,7 @@ class AlpacaQuoteProvider:
                             self._consecutive_failures, underlying, e)
             raise
         self._consecutive_failures = 0
-        self._cache[underlying] = {q["symbol"]: (q.get("bid"), q.get("ask")) for q in quotes}
+        self._cache[underlying] = {q["symbol"]: (q.get("bid"), q.get("ask"), q.get("ts")) for q in quotes}
         return self._cache[underlying]
 
     def option_mid(self, contract_symbol: str) -> float | None:
@@ -190,7 +191,7 @@ class AlpacaQuoteProvider:
         ba = quotes.get(contract_symbol)
         if ba is None:
             return None
-        bid, ask = ba
+        bid, ask = ba[0], ba[1]
         if bid is None or ask is None or ask <= 0 or bid < 0 or ask < bid:
             return None
         return 0.5 * (bid + ask)
@@ -203,59 +204,107 @@ class AlpacaQuoteProvider:
         ba = self._underlying_quotes(info["root"]).get(contract_symbol)
         if ba is None:
             return None
-        bid, _ask = ba
+        bid = ba[0]
         return bid if (bid is not None and bid >= 0) else None
+
+    def option_quote(self, contract_symbol: str) -> tuple | None:
+        """The raw ``(bid, ask, ts)`` of the latest quote, unfiltered (#583: the exit feed's usability test and the
+        exit-evaluation record), or None when the chain has no row for it. Read errors propagate."""
+        info = parse_osi(contract_symbol)
+        if info is None:
+            return None
+        q = self._underlying_quotes(info["root"]).get(contract_symbol)
+        return None if q is None else (q[0], q[1], q[2] if len(q) > 2 else None)
+
+
+DEFAULT_EXIT_QUOTE_MAX_AGE_S = 120.0   # #583: config monitor.exit_quote_max_age_s; a plumbing bound, not a strategy number
 
 
 class FallbackQuoteProvider:
-    """#583: the real book's EXIT quotes: ``primary`` (the ``data_feed.option_exit`` feed, OPRA), and for a contract
+    """#583: the real book's EXIT quotes: ``primary`` (the ``data_feed.option_exit`` feed, OPRA), and for a position
     whose primary quote is not usable, ``fallback`` (the ``option_monitor`` feed the marks read, indicative).
 
     On the first exit drill (2026-12-17, D1) the indicative bid was 0.01 while OPRA showed 0.06/0.07 on the same
-    contract at the same second, so the monitor refused to sell a sellable contract. The exit decision (the bid-floor
-    test) and the sell limit now read the tradable market; marks do not change.
+    contract at the same second, so the monitor refused to sell a sellable contract. The exit's bid-floor test and the
+    sell limit now read the tradable market; marks do not change.
 
-    The feed is chosen once per contract per instance (one instance per monitor pass), from its primary BID: usable when
-    the read does not raise and returns a finite number ≥ 0 (a 0.00 bid is the real market and is used, unsellable).
-    Otherwise the contract reads ``fallback`` for the rest of the pass, both its bid and its mid, so a bid and the mid
-    used to derive an ask never mix feeds; a WARNING names the contract and why, and ``fallbacks`` counts it. A
-    premium-feed lapse therefore never blinds or blocks an exit, and never passes silently. A ``fallback`` read error
-    propagates unchanged (each exit path already handles one)."""
+    **Usable** (each contract, from ``primary.option_quote`` = ``(bid, ask, ts)``): the read does not raise; bid and
+    ask are finite numbers with ``bid ≥ 0``, ``ask > 0`` and ``ask ≥ bid`` (two-sided, not crossed: a real 0.00 bid is
+    the market and stays, unsellable); and the quote is fresh: ``ts`` on today's ET date and no older than
+    ``max_age_s`` (nor more than 5 s ahead of ``now()``). A 0/0, a missing ask, a crossed or stale quote is not usable.
 
-    def __init__(self, primary, fallback, *, primary_name: str = "opra", fallback_name: str = "indicative") -> None:
+    The feed is decided once per **position** per instance (one instance per monitor pass): a single leg alone, or the
+    legs registered together with :meth:`group` (a vertical), so a spread is never priced from a mix of feeds. If any
+    member is unusable, every member reads ``fallback`` for the rest of the pass, bid and mid together; a WARNING names
+    the contracts, the feeds and the reasons, and ``fallbacks`` counts the position once. A premium-feed lapse
+    therefore never blinds or blocks an exit, and never passes silently. A ``fallback`` read error propagates
+    unchanged (each exit path already handles one)."""
+
+    def __init__(self, primary, fallback, *, now, max_age_s: float = DEFAULT_EXIT_QUOTE_MAX_AGE_S,
+                 primary_name: str = "opra", fallback_name: str = "indicative") -> None:
         self._primary, self._fallback = primary, fallback
-        self._primary_name, self._fallback_name = primary_name, fallback_name
+        self._now, self._max_age = now, float(max_age_s)
+        self.primary_name, self.fallback_name = primary_name, fallback_name
+        self._groups: dict[str, tuple[str, ...]] = {}
         self._chosen: dict[str, object] = {}
+        self._seen: dict[str, object] = {}       # contract -> the primary's (bid, ask, ts), or the reason it failed
+        self._why: dict[str, str] = {}
         self.fallbacks = 0
+
+    def group(self, contracts) -> None:
+        """Register legs whose feed is decided together (no read happens here)."""
+        members = tuple(contracts)
+        for c in members:
+            self._groups[c] = members
 
     def feed_of(self, contract_symbol: str) -> str | None:
         """The feed name this pass read ``contract_symbol`` from, or None if not read yet."""
         src = self._chosen.get(contract_symbol)
         if src is None:
             return None
-        return self._primary_name if src is self._primary else self._fallback_name
+        return self.primary_name if src is self._primary else self.fallback_name
+
+    def _unusable(self, contract_symbol: str) -> str | None:
+        """Why the primary quote for ``contract_symbol`` is not usable for an exit, or None when it is."""
+        try:
+            q = self._primary.option_quote(contract_symbol)
+        except Exception as e:  # noqa: BLE001 — a lapse, a timeout or an outage on the exit feed must not stop an exit
+            self._seen[contract_symbol] = f"read failed: {e}"
+            return f"read failed: {e}"
+        self._seen[contract_symbol] = q
+        if q is None:
+            return "no quote"
+        bid, ask, ts = q
+        if not all(isinstance(x, int | float) and not isinstance(x, bool) and math.isfinite(x) for x in (bid, ask)):
+            return f"not two-sided (bid {bid!r}, ask {ask!r})"
+        if bid < 0 or ask <= 0:
+            return f"not two-sided (bid {bid}, ask {ask})"
+        if ask < bid:
+            return f"crossed (bid {bid}, ask {ask})"
+        if not isinstance(ts, datetime):
+            return f"no quote timestamp ({ts!r})"
+        now = self._now()
+        ts_aware = ts if ts.tzinfo is not None else ts.replace(tzinfo=UTC)
+        age = (now - ts_aware).total_seconds()
+        if et_date(ts_aware) != et_date(now) or age > self._max_age or age < -5.0:
+            return f"stale (quote at {ts_aware.isoformat()}, {age:.0f}s old; max {self._max_age:g}s)"
+        return None
 
     def _source(self, contract_symbol: str):
         src = self._chosen.get(contract_symbol)
         if src is not None:
             return src
-        why = None
-        try:
-            bid = self._primary.option_bid(contract_symbol)
-            if bid is None:
-                why = "no quote"
-            elif not (isinstance(bid, int | float) and math.isfinite(bid) and bid >= 0):
-                why = f"unusable bid {bid!r}"
-        except Exception as e:  # noqa: BLE001 — a lapse or an outage on the exit feed must not stop an exit
-            why = f"read failed: {e}"
-        if why is None:
-            src = self._primary
-        else:
-            src = self._fallback
+        members = self._groups.get(contract_symbol, (contract_symbol,))
+        bad = {m: w for m in members if (w := self._unusable(m))}
+        src = self._fallback if bad else self._primary
+        for m in members:
+            self._chosen[m] = src
+        if bad:
             self.fallbacks += 1
-            log.warning("exit feed: %s quote for %s unusable (%s) — its exit decision and sell limit read the %s "
-                        "quote this pass (#583)", self._primary_name, contract_symbol, why, self._fallback_name)
-        self._chosen[contract_symbol] = src
+            self._why.update(bad)
+            log.warning("exit feed: %s quote unusable for %s (%s) — the exit decision and sell price of %s read the %s "
+                        "quote this pass (#583)", self.primary_name, ", ".join(bad),
+                        "; ".join(f"{m}: {w}" for m, w in bad.items()), "/".join(members), self.fallback_name)
         return src
 
     def option_bid(self, contract_symbol: str) -> float | None:
@@ -264,17 +313,50 @@ class FallbackQuoteProvider:
     def option_mid(self, contract_symbol: str) -> float | None:
         return self._source(contract_symbol).option_mid(contract_symbol)
 
+    def snapshot(self, contracts) -> dict:
+        """The exit-evaluation record (#583): the feed used and both feeds' bid/ask/ts per leg. Decides the feed if no
+        read has yet (a triggered exit may read the exit feed). Never raises."""
+        out: dict = {"legs": {}}
+        try:
+            contracts = list(contracts)
+            self._source(contracts[0])
+            out["feed"] = self.feed_of(contracts[0])
+            for c in contracts:
+                seen = self._seen.get(c)
+                leg = {self.primary_name: _quote_json(seen)}
+                try:
+                    q = self._fallback.option_quote(c) if hasattr(self._fallback, "option_quote") else None
+                    leg[self.fallback_name] = _quote_json(q)
+                except Exception as e:  # noqa: BLE001 — a record field only
+                    leg[self.fallback_name] = f"read failed: {e}"
+                if c in self._why:
+                    leg["unusable"] = self._why[c]
+                out["legs"][c] = leg
+        except Exception as e:  # noqa: BLE001 — a record field only; never changes an exit
+            out["error"] = repr(e)
+        return out
 
-def build_exit_quote_provider(data_feed: dict, marks, make_exit_provider):
+
+def _quote_json(q):
+    if q is None or isinstance(q, str):
+        return q
+    bid, ask, ts = q
+    return {"bid": bid, "ask": ask, "ts": ts.isoformat() if isinstance(ts, datetime) else ts}
+
+
+def build_exit_quote_provider(data_feed: dict, marks, make_exit_provider, *, now,
+                              max_age_s: float = DEFAULT_EXIT_QUOTE_MAX_AGE_S):
     """The quote provider the real book's exits read (#583), one per monitor pass. ``marks`` is the pass's
     ``option_monitor`` provider; ``make_exit_provider()`` builds the ``option_exit`` feed's provider and is called only
-    when that feed differs from the mark feed. The L2 tick (``orchestrator``) and the exit drill
-    (``scripts/drill_exit_paths.py``) both build theirs here, so the drill exercises the L2's exit feed."""
+    when that feed differs from the mark feed. ``now`` is the clock's ``now`` (the freshness test). The L2 tick
+    (``orchestrator``) and the exit drill (``scripts/drill_exit_paths.py``) both build theirs here, so the drill
+    exercises the L2's exit feed."""
     mark_feed = data_feed.get("option_monitor", "indicative")
     exit_feed = data_feed.get("option_exit", mark_feed)   # config_loader's default: exits read the mark feed
     if exit_feed == mark_feed:
         return marks
-    return FallbackQuoteProvider(make_exit_provider(), marks, primary_name=exit_feed, fallback_name=mark_feed)
+    return FallbackQuoteProvider(make_exit_provider(), marks, now=now, max_age_s=max_age_s,
+                                 primary_name=exit_feed, fallback_name=mark_feed)
 
 
 class StaticQuoteProvider:

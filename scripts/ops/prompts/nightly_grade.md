@@ -10,7 +10,7 @@ venv/bin/python`), live checkout /home/rozavala/dramatic_options, live DB
 (the newest banner is at the top, after the front matter).
 
 **EXPECTATIONS come from the record, not from this prompt.** The expected stamps (every `runs.model_mix` key, the
-`frame_version`), the running tallies and the watch-list (named names, the tenor-cliff set, the NVDA canary prints,
+`frame_version`, `runs.data_feed`), the running tallies and the watch-list (named names, the tenor-cliff set, the NVDA canary prints,
 the shadow marks) are whatever the NEWEST memory banner and `records/STANDING_STATE.md` (on origin/main) say. A stamp
 that differs from the newest banner is a FINDING unless STANDING_STATE records a dated change that explains it.
 
@@ -45,7 +45,9 @@ read the indicative quote because OPRA's was unusable; not paged) or `kill_rule:
    before 2026-12-07 is expected (§10.12). Report each held name's read (conviction, include, the three criteria)
    as information only: §10.13 forbids acting on it.
 2. Read-only SQLite: `runs.council_health` MUST be 'ok' (provider_fail → censor; name provider + error); every
-   `model_mix` key and `frame_version` vs the newest banner; roles_fallback present;
+   `model_mix` key, `frame_version` and `runs.data_feed` (stamped on every run, L2 ticks included: compare today's
+   runs with the newest banner; a changed role such as `option_exit` is a finding unless STANDING_STATE dates it)
+   vs the newest banner; roles_fallback present;
    `council_health_report.council_l1_health(conn)` (ROUNDTRIP_CONFIRMED; parse fails; drops; marker_staleness);
    per-provider cost — the strategist understudy firing is LOUD.
    Council read: per name, proposer/adversary/strategist confidence, the strategist's reason and its

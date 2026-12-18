@@ -55,6 +55,7 @@ from config_loader import (
     frame_version as compute_frame_version,
 )
 from convexity_data import (
+    DEFAULT_EXIT_QUOTE_MAX_AGE_S,
     DEFAULT_MARK_FAILURE_BUDGET,
     AlpacaChainProvider,
     AlpacaQuoteProvider,
@@ -1249,7 +1250,9 @@ def run_once(cli_live: bool = False, demo: bool = False, monitor_only: bool = Fa
             exit_quote_provider = build_exit_quote_provider(
                 config["data_feed"], quote_provider,
                 lambda: AlpacaQuoteProvider(client, option_feed=to_option_feed(config["data_feed"]["option_exit"]),
-                                            failure_budget=mark_budget))
+                                            failure_budget=mark_budget),
+                now=clock.now, max_age_s=config.get("monitor", {}).get("exit_quote_max_age_s",
+                                                                        DEFAULT_EXIT_QUOTE_MAX_AGE_S))
             # Broker: REAL-MONEY only under the triple-gate; else the paper endpoint (DRY_RUN
             # logs-and-simulates in BOTH). PREREG_REAL_MONEY_BROKER §2.
             broker = _select_broker(config, is_live=is_live, api_key=api_key, secret_key=secret_key,
@@ -1294,10 +1297,13 @@ def run_once(cli_live: bool = False, demo: bool = False, monitor_only: bool = Fa
             mres.unmarked, mres.realized_pnl,
         )
         if mres.exit_feed_fallback:
-            # #583: durable beside the WARNING per contract (journald rotates; the runs row doesn't).
-            append_run_note(conn, run_id, f"exit_feed_fallback={mres.exit_feed_fallback} (exit quotes read from "
-                                          f"{config['data_feed']['option_monitor']}, not "
-                                          f"{config['data_feed']['option_exit']})")
+            # #583: durable beside the per-position WARNING (journald rotates; the runs row doesn't). Never raises.
+            try:
+                append_run_note(conn, run_id, f"exit_feed_fallback={mres.exit_feed_fallback} (exit quotes read from "
+                                              f"{config['data_feed']['option_monitor']}, not "
+                                              f"{config['data_feed']['option_exit']})")
+            except Exception as e:  # noqa: BLE001 — a note, never a reason to stop the cycle
+                log.warning("exit_feed_fallback run note failed: %s", e)
         if not demo:
             # #558 F1/N2: sellable exits held by a FAILED read (not a close) page once per ET day. (The F2/N3 re-send
             # of an undelivered page runs after 1d below, still after the monitor pass.)
