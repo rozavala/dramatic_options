@@ -438,6 +438,10 @@ The header's absence is itself a signal.
 - **Weekend 2027-01-02/03 → Mon 2027-01-04 L1 (the next boundary B):** the model refresh (if ready), draft #576 (backfill idle
   ceiling 5 → 8; the operator's merge), and the anthropic page back to $10.
 - **January 2027 (first L1):** `council.monthly_spend_page_usd.anthropic` back to $10 (dated edit, §10.12).
+- **Sat–Sun 2027-01-02/03 (operator's "merge"; deploy weekend):** the backfill trigger ceiling 5 → 8 committed
+  (`empty_slots_min` 10 → 7, `per_week` stays 1; PREREG_THEMATIC_CONVEXITY §5 amendment 2026-12-09, option B; draft
+  PR #576). Merge and deploy DEV before the Sun 01-03 L0; `frame_version` `frame-a4f963302d10` → `frame-47b9101d0e23`;
+  first council L1 under it Mon 01-04, where the trigger resumes (off since 12-02 at 6 committed).
 
 ## Board & book
 - Box: DEV = main **`6fe362e` (#577; app restarted 2026-12-11 06:46 UTC)** = origin/main at W50. Merged in W50 (no stamp): #566, #567
