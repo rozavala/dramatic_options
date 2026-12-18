@@ -302,7 +302,9 @@ def test_the_shipped_config_reads_exits_from_opra_and_marks_from_indicative():
     feeds.validate(df)
     stamp = json.loads(config_loader.data_feed_stamp({"data_feed": df}))
     assert stamp["option_exit"] == "opra"   # record-segmenting: runs.data_feed moves on every run
-    assert config_loader.frame_version(cfg) == "frame-a4f963302d10"   # data_feed and monitor are outside the frame
+    # data_feed and monitor are outside the frame (not pinned to a literal: #576 moves the frame at the same boundary)
+    flipped = {**cfg, "data_feed": {**df, "option_exit": "indicative"}, "monitor": {"exit_quote_max_age_s": 1}}
+    assert config_loader.frame_version(flipped) == config_loader.frame_version(cfg)
 
 
 def _load_with(tmp_path, monkeypatch, edit):
