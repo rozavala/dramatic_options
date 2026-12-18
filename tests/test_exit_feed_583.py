@@ -402,3 +402,12 @@ def test_the_alpaca_client_carries_the_quote_timestamp_and_ask():
     assert client.option_quote_tuples("SOFI", feed=OptionsFeed.OPRA) == [
         {"symbol": C, "bid": 0.06, "ask": 0.07, "ts": FRESH},
         {"symbol": SHORT, "bid": None, "ask": None, "ts": None}]
+
+
+def test_a_quote_from_an_earlier_session_is_stale_whatever_the_age_bound():
+    # Yesterday's last print (15:59 ET, ~18 h before the D1 tick) under a generous bound is still not today's market.
+    client = _TwoFeedClient({C: (0.06, 0.07)}, {C: (0.30, 0.34, datetime(2026, 12, 16, 20, 59, tzinfo=UTC))})
+    marks = AlpacaQuoteProvider(client, option_feed=OptionsFeed.INDICATIVE)
+    exits = FallbackQuoteProvider(AlpacaQuoteProvider(client, option_feed=OptionsFeed.OPRA), marks,
+                                  now=CLOCK.now, max_age_s=86400)
+    assert (exits.option_bid(C), exits.feed_of(C), exits.fallbacks) == (0.06, "indicative", 1)

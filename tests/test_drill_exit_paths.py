@@ -588,12 +588,14 @@ def test_the_real_alpaca_market_builds_the_l2_exit_feed(monkeypatch):
     import data.alpaca_client as ac
 
     monkeypatch.setattr(ac, "AlpacaClient", lambda *a, **k: object())
-    m = drill.AlpacaMarket(copy.deepcopy(BASE_CONFIG), "k", "s")
+    cfg = copy.deepcopy(BASE_CONFIG)
+    cfg["monitor"]["exit_quote_max_age_s"] = 30   # read from config, not the module default
+    m = drill.AlpacaMarket(cfg, "k", "s")
     marks = m.quotes()
     ex = m.exit_quotes(marks)
     assert isinstance(ex, FallbackQuoteProvider) and ex._fallback is marks
     assert (ex._primary._option_feed, marks._option_feed) == (OptionsFeed.OPRA, OptionsFeed.INDICATIVE)
-    assert ex._max_age == BASE_CONFIG["monitor"]["exit_quote_max_age_s"]
+    assert ex._max_age == 30
 
 
 def test_time_stop_sells_and_closes(env):
