@@ -82,6 +82,9 @@ def load_config() -> dict[str, Any]:
     df.setdefault("equity_bars", "iex")
     df.setdefault("option_gate", "indicative")
     df.setdefault("option_monitor", "indicative")
+    # #583: a config without the exit role reads exits from the mark feed (the pre-#583 behaviour); the shipped
+    # config sets it explicitly.
+    df.setdefault("option_exit", df["option_monitor"])
     df.setdefault("dualread_revert_enabled", False)
     # The §5 dual-read REVERT override (#72, Phase 3): a runtime sentinel file ``OPRA_REVERTED`` at
     # repo root (the KILL-file precedent) FORCES option_gate→indicative until an operator removes it.

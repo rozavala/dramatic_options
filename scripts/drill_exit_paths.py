@@ -406,11 +406,24 @@ class AlpacaMarket:
         self._provider = AlpacaChainProvider(self._client, equity_feed=to_equity_feed(df.get("equity_bars", "iex")),
                                              option_feed=to_option_feed(df.get("option_gate", "indicative")))
         self._monitor_feed = to_option_feed(df.get("option_monitor", "indicative"))
+        self._data_feed = df
         self.clock = LiveClock(self._client)
 
     def quotes(self):
         from convexity_data import AlpacaQuoteProvider
         return AlpacaQuoteProvider(self._client, option_feed=self._monitor_feed)
+
+    def exit_quotes(self, marks):
+        """#583: the exit quotes the L2 tick reads, built by the same ``build_exit_quote_provider`` (the
+        ``data_feed.option_exit`` feed, falling back per contract to ``marks``)."""
+        from convexity_data import AlpacaQuoteProvider, build_exit_quote_provider
+        from feeds import to_option_feed
+
+        mark_feed = self._data_feed.get("option_monitor", "indicative")
+        return build_exit_quote_provider(
+            self._data_feed, marks,
+            lambda: AlpacaQuoteProvider(
+                self._client, option_feed=to_option_feed(self._data_feed.get("option_exit", mark_feed))))
 
     def underlying_price(self, symbol: str) -> float | None:
         return self._provider.underlying_price(symbol)
@@ -420,8 +433,9 @@ class AlpacaMarket:
 
 
 class RestingQuotes:
-    """resting-close's first tick: marks are honest; the sell limit (the monitor's "bid") is the ask × markup, so the
-    DAY SELL_TO_CLOSE rests unfilled through the session close."""
+    """resting-close's first tick: wraps the EXIT quotes (#583; marks are read elsewhere and stay honest); the sell
+    limit (the monitor's "bid") is the ask × markup, so the DAY SELL_TO_CLOSE rests unfilled through the session
+    close."""
 
     def __init__(self, inner, markup: float) -> None:
         self._inner, self._markup = inner, float(markup)
@@ -591,17 +605,20 @@ def _market_open(ctx) -> bool:
     return _market_state(ctx)[0]
 
 
-def _monitor(ctx, quotes, *, dry_run: bool, mark_only: bool):
+def _monitor(ctx, quotes, *, dry_run: bool, mark_only: bool, exits=None):
+    """One monitor pass as the L2 runs it: marks from ``quotes`` (the mark feed), exits from ``exits`` (default: the
+    market's exit quotes over ``quotes``, the L2's ``option_exit`` wiring, #583)."""
     import monitor
 
+    exits = ctx.market.exit_quotes(quotes) if exits is None else exits
     res = monitor.monitor_positions(conn=ctx.conn, clock=ctx.market.clock, quote_provider=quotes, config=ctx.config,
                                     underlying_price_of=ctx.market.underlying_price, broker=ctx.broker,
-                                    dry_run=dry_run, mark_only=mark_only)
+                                    dry_run=dry_run, mark_only=mark_only, exit_quote_provider=exits)
     ctx.monitor_lines.append(
         f"marked={res.marked} closed={res.closed} closing={res.closing} profit_taken={res.profit_taken} "
         f"time_stopped={res.time_stopped} expired={res.expired} deferred={res.deferred} orphaned={res.orphaned} "
-        f"pt_unsellable_bid={res.pt_unsellable_bid} read_errors={res.read_errors} unmarked={res.unmarked} "
-        f"realized=${res.realized_pnl:,.2f}")
+        f"pt_unsellable_bid={res.pt_unsellable_bid} read_errors={res.read_errors} "
+        f"exit_feed_fallback={res.exit_feed_fallback} unmarked={res.unmarked} realized=${res.realized_pnl:,.2f}")
     return res
 
 
@@ -746,10 +763,11 @@ def step_tick(ctx) -> int:
         if n:
             ctx.lines.append(f"reconcile_pending settled {n} entry row(s)")
         quotes = ctx.market.quotes()
+        exits = ctx.market.exit_quotes(quotes)
         if resting_first:
-            quotes = RestingQuotes(quotes, ctx.rest_markup)
+            exits = RestingQuotes(exits, ctx.rest_markup)
             ctx.lines.append(f"resting-close: sell limit = ask × {ctx.rest_markup:g}, so the DAY close rests")
-        res = _monitor(ctx, quotes, dry_run=dry, mark_only=mark_only)
+        res = _monitor(ctx, quotes, dry_run=dry, mark_only=mark_only, exits=exits)
         deadline = time.monotonic() + ctx.poll_s
         while (not resting_first and not dry and any(r["status"] == "closing" for r in drill_rows(ctx.conn))
                and time.monotonic() < deadline):
@@ -834,7 +852,7 @@ def step_flatten(ctx) -> int:
     if ctx.send and not _market_open(ctx):
         raise Refused("the market is closed: flatten in session")
     qty = min(int(venue_qty), sum(int(r["contracts"]) for r in rows), ctx.broker.max_qty)
-    limit = ctx.limit if ctx.limit is not None else ctx.market.quotes().option_bid(c)
+    limit = ctx.limit if ctx.limit is not None else ctx.market.exit_quotes(ctx.market.quotes()).option_bid(c)
     if limit is None or limit < 0.01:
         raise Refused(f"no bid for {c}: let it ride to expiry and observe it (#444), or pass --limit")
     start = len(ctx.broker.intents)

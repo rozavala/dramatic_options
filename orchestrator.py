@@ -59,6 +59,7 @@ from convexity_data import (
     AlpacaChainProvider,
     AlpacaQuoteProvider,
     SyntheticChainProvider,
+    build_exit_quote_provider,
 )
 from council.router import BudgetExceeded, FakeRouter, RouterError, build_router
 from council.wiring import council_to_themes
@@ -1205,6 +1206,7 @@ def run_once(cli_live: bool = False, demo: bool = False, monitor_only: bool = Fa
             clock = FixedClock(datetime.now(UTC))
             provider = SyntheticChainProvider(as_of=clock.now().date())
             quote_provider = provider  # synthetic chain doubles as a QuoteProvider
+            exit_quote_provider = provider
             broker = PaperBroker(config.get("convexity_book", {}).get("account_equity", 100000.0))
             run_id = record_run(conn, mode="PAPER-DEMO", equity=broker.account_equity(), note="demo",
                                 frame_version=compute_frame_version(config),
@@ -1239,10 +1241,15 @@ def run_once(cli_live: bool = False, demo: bool = False, monitor_only: bool = Fa
             # date-gated disagree-veto) and every failure is a recorded coverage-guard row.
             shadow_gate_provider = AlpacaChainProvider(
                 client, equity_feed=equity_feed, option_feed=to_option_feed("indicative"))
-            quote_provider = AlpacaQuoteProvider(
-                client, option_feed=monitor_feed,
-                failure_budget=config.get("monitor", {}).get("mark_failure_budget",
-                                                              DEFAULT_MARK_FAILURE_BUDGET))
+            mark_budget = config.get("monitor", {}).get("mark_failure_budget", DEFAULT_MARK_FAILURE_BUDGET)
+            quote_provider = AlpacaQuoteProvider(client, option_feed=monitor_feed, failure_budget=mark_budget)
+            # #583: the real book's exit decisions and sell limits read option_exit (OPRA), falling back per contract
+            # to the mark feed (logged, counted exit_feed_fallback); marks stay on option_monitor. Read only for a
+            # triggered exit, so it costs no chain pull on an ordinary tick.
+            exit_quote_provider = build_exit_quote_provider(
+                config["data_feed"], quote_provider,
+                lambda: AlpacaQuoteProvider(client, option_feed=to_option_feed(config["data_feed"]["option_exit"]),
+                                            failure_budget=mark_budget))
             # Broker: REAL-MONEY only under the triple-gate; else the paper endpoint (DRY_RUN
             # logs-and-simulates in BOTH). PREREG_REAL_MONEY_BROKER §2.
             broker = _select_broker(config, is_live=is_live, api_key=api_key, secret_key=secret_key,
@@ -1277,14 +1284,20 @@ def run_once(cli_live: bool = False, demo: bool = False, monitor_only: bool = Fa
             conn=conn, clock=clock, quote_provider=quote_provider, config=config,
             underlying_price_of=provider.underlying_price, broker=broker,
             dry_run=monitor_dry_run, mark_only=mark_only,
-            mark_only_cause=market_read.mark_only_cause,
+            mark_only_cause=market_read.mark_only_cause, exit_quote_provider=exit_quote_provider,
         )
         log.info(
             "Monitor: marked=%d closed=%d (expiry=%d profit=%d time=%d) deferred=%d orphaned=%d pt_unsellable_bid=%d "
-            "read_errors=%d unmarked=%d realized=$%.0f",
+            "read_errors=%d exit_feed_fallback=%d unmarked=%d realized=$%.0f",
             mres.marked, mres.closed, mres.expired, mres.profit_taken, mres.time_stopped,
-            mres.deferred, mres.orphaned, mres.pt_unsellable_bid, mres.read_errors, mres.unmarked, mres.realized_pnl,
+            mres.deferred, mres.orphaned, mres.pt_unsellable_bid, mres.read_errors, mres.exit_feed_fallback,
+            mres.unmarked, mres.realized_pnl,
         )
+        if mres.exit_feed_fallback:
+            # #583: durable beside the WARNING per contract (journald rotates; the runs row doesn't).
+            append_run_note(conn, run_id, f"exit_feed_fallback={mres.exit_feed_fallback} (exit quotes read from "
+                                          f"{config['data_feed']['option_monitor']}, not "
+                                          f"{config['data_feed']['option_exit']})")
         if not demo:
             # #558 F1/N2: sellable exits held by a FAILED read (not a close) page once per ET day. (The F2/N3 re-send
             # of an undelivered page runs after 1d below, still after the monitor pass.)

@@ -117,6 +117,18 @@ These segment a weekly sweep's own ledger, not `runs`. The script cannot see the
 `held_reads` (§10.13) and `council_repeat_sessions` (§10.12) carry their own `model_mix` per row and key to the L1's
 `run_id`, so they inherit that L1's segment.
 
+## Staged for Mon 2027-01-04: the exit feed (#583; not yet in `runs`)
+
+The row moves into the table above, with its run id, once the first run carrying it exists. Source: STANDING_STATE
+(operator word 2026-12-17, option A) and `PREREG_DATA_FEED_OPRA_SEQUENCING.md` §9; the draft PR for #583 (branch
+`fix/583-exit-feed-opra`), to merge on the 2027-01-02/03 weekend. #576's `frame_version` move lands at the same
+boundary (its own staged section).
+- `data_feed`: + `"option_exit": "opra"`. The real book's exit decisions and sell prices read OPRA, falling back per
+  contract to indicative (counted `exit_feed_fallback`); marks, triggers and the null books unchanged. It segments the
+  real book's exits (which prices a close, and whether a cheap contract is sellable). First carried by the first run
+  after the deploy (any kind: `data_feed` is stamped on every run); first council L1 Mon 2027-01-04. No `model_mix`
+  key; `frame_version` does not move.
+
 ## Staged for boundary B, Mon 2026-12-07 (not yet in `runs`)
 
 Rows move into the table above, with their run ids, once the first run carrying them exists. Source: STANDING_STATE

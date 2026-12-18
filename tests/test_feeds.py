@@ -6,10 +6,11 @@ import feeds
 
 
 def test_validate_accepts_valid_block():
-    feeds.validate({"equity_bars": "sip", "option_gate": "indicative", "option_monitor": "opra"})
-    # an extra _comment key is ignored (only the three roles are checked)
+    feeds.validate({"equity_bars": "sip", "option_gate": "indicative", "option_monitor": "opra",
+                    "option_exit": "indicative"})
+    # an extra _comment key is ignored (only the four roles are checked)
     feeds.validate({"_comment": "x", "equity_bars": "iex", "option_gate": "opra",
-                    "option_monitor": "indicative"})
+                    "option_monitor": "indicative", "option_exit": "opra"})
 
 
 @pytest.mark.parametrize("block", [
@@ -17,6 +18,8 @@ def test_validate_accepts_valid_block():
     {"equity_bars": "sip", "option_gate": "opra"},                                          # missing role
     {"equity_bars": "opra", "option_gate": "indicative", "option_monitor": "indicative"},   # wrong domain
     {"equity_bars": "sip", "option_gate": "iex", "option_monitor": "indicative"},            # wrong domain
+    {"equity_bars": "sip", "option_gate": "opra", "option_monitor": "indicative", "option_exit": "oprah"},  # #583
+    {"equity_bars": "sip", "option_gate": "opra", "option_monitor": "indicative"},           # option_exit missing
     {},                                                                                       # all missing
 ])
 def test_validate_rejects_bad_block(block):

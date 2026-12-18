@@ -192,6 +192,14 @@ across-session agreement. Stamped per-run via `runs.data_feed` (migration 0013).
 > arbiter must read the REAL chain, which survives the legitimacy test at zero extra trades
 > (yield is zero-and-validated: CGS §10.8). The frozen thresholds remain UNCHANGED.
 
+> **SUPERSESSION NOTE (2026-12-17, dated — operator word, option A on #583; the sentence above is left visible):**
+> "`option_monitor` stays free" now covers the MARKS only. The real book's exit decisions and sell prices (the
+> sellable-bid / bid-floor test, the SELL_TO_CLOSE limit, a vertical's close credit) read a new role,
+> `data_feed.option_exit = "opra"`, falling back per contract to the indicative quote (logged, counted
+> `exit_feed_fallback`) when OPRA is unusable. Marks, P&L, drawdown, the exit triggers, the null books and every
+> frozen threshold are unchanged. Effective at the Mon 2027-01-04 L1; stamped by `runs.data_feed`. Full text:
+> `PREREG_DATA_FEED_OPRA_SEQUENCING.md` §9.
+
 ## 5. Risk frame (frozen) — FIRST-CLASS; the discipline
 
 Operator decisions, set 2026-05-31, in `config.json:convexity_book`:

@@ -1,9 +1,13 @@
 """Data-feed resolution + classification (the data-feed upgrade, PR1).
 
-``config.data_feed`` is a structured block with three roles, each a string:
+``config.data_feed`` is a structured block with four roles, each a string:
   - ``equity_bars``    : ``"iex" | "sip"``         — RV closes + underlying + discovery markers
   - ``option_gate``    : ``"indicative" | "opra"`` — the L1 entry-authorization IV/skew (the gate)
   - ``option_monitor`` : ``"indicative" | "opra"`` — the L2 mark path (pinned free in practice)
+  - ``option_exit``    : ``"indicative" | "opra"`` — the real book's EXIT bid (#583): the sellable-bid test and the
+    SELL_TO_CLOSE / spread-close limit. Marks stay on ``option_monitor``. When it differs from ``option_monitor``, an
+    unusable exit-feed quote falls back to the monitor feed's, logged and counted
+    (``convexity_data.FallbackQuoteProvider``), so an exit is never blocked by a premium-feed lapse.
 
 Two layers, deliberately split so ``config_loader`` stays alpaca-free (the keyless dashboard
 imports it):
@@ -26,6 +30,7 @@ _ROLES: dict[str, tuple[str, ...]] = {
     "equity_bars": VALID_EQUITY,
     "option_gate": VALID_OPTION,
     "option_monitor": VALID_OPTION,
+    "option_exit": VALID_OPTION,
 }
 
 

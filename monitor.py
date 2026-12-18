@@ -130,6 +130,7 @@ class MonitorResult:
     orphaned: int = 0         # §3c (#444): a triggered exit with no sellable bid, left OPEN and tagged orphaned
     pt_unsellable_bid: int = 0   # #537: a profit-take triggered with its bid under min_close_bid, not acted on (open)
     read_errors: int = 0      # #565: a triggered real exit whose quote read raised or was non-numeric: open, paged
+    exit_feed_fallback: int = 0   # #583: exit quotes read from the mark feed because the exit feed's was unusable
     unmarked: int = 0
     realized_pnl: float = 0.0
     notes: list[str] = field(default_factory=list)
@@ -172,6 +173,7 @@ def monitor_positions(
     dry_run: bool = True,
     mark_only: bool = False,
     mark_only_cause: str = "market closed",
+    exit_quote_provider: QuoteProvider | None = None,
 ) -> MonitorResult:
     """Mark + apply exits to every open position. Returns a MonitorResult.
 
@@ -201,7 +203,16 @@ def monitor_positions(
     deferred time-stop counts there when its bid clears the same floor (``mark_bound.bid_clears_floor``).
     A real exit whose quote read raises or is not a number (#565) is left open and counted ``read_errors``; the pass
     goes on to the next position.
+
+    #583: ``quote_provider`` marks (the mark, its no-arbitrage bound, and so the profit-take/time-stop triggers);
+    ``exit_quote_provider`` (default: ``quote_provider``) is what every exit DECISION and sell price reads: the
+    profit-take's ``sellable_bid``, the deferred time-stop's ``_sellable``, the single leg's bid test and
+    SELL_TO_CLOSE limit, and the vertical's long-leg bid test and close credit. The L2 passes the
+    ``data_feed.option_exit`` feed (OPRA) there, falling back per contract to the mark feed
+    (``convexity_data.FallbackQuoteProvider``); those fallbacks are counted in ``exit_feed_fallback``.
     """
+    exit_qp = quote_provider if exit_quote_provider is None else exit_quote_provider
+    fallbacks_before = int(getattr(exit_qp, "fallbacks", 0) or 0)
     exits = config.get("convexity_exits", {})
     profit_mult = float(exits.get("profit_take_multiple", 4.0))
     time_stop_dte = int(exits.get("time_stop_dte", 21))
@@ -270,7 +281,7 @@ def monitor_positions(
         #    a vertical's long leg). An unsellable trigger is not acted on this tick — no sell, no orphan, and no
         #    time-stop at its mark — and the next tick re-evaluates it.
         if entry_pc > 0 and mid * CONTRACT_MULTIPLIER >= profit_mult * entry_pc:
-            if not sellable_bid(pos, quote_provider, book="real", mid=mid, min_close_bid=min_close_bid):
+            if not sellable_bid(pos, exit_qp, book="real", mid=mid, min_close_bid=min_close_bid):
                 res.pt_unsellable_bid += 1
                 continue
             if mark_only:   # it passed sellable_bid just above, so it could have sold (#558)
@@ -278,7 +289,7 @@ def monitor_positions(
                 continue
             _exit_position(conn, pos, mid=mid, entry_pc=entry_pc, contracts=contracts,
                            reason=f"profit_take_{profit_mult:g}x", real_submit=real_submit,
-                           broker=broker, quote_provider=quote_provider, min_close_bid=min_close_bid,
+                           broker=broker, quote_provider=exit_qp, min_close_bid=min_close_bid,
                            today=today, as_of_iso=as_of_iso, underlying_price_of=underlying_price_of,
                            conv_map=conv_map, res=res, counter="profit_taken", clock=clock)
             continue
@@ -287,14 +298,15 @@ def monitor_positions(
         if dte is not None and dte <= time_stop_dte:
             if mark_only:
                 _defer(res, pos, f"time_stop_{time_stop_dte}dte",
-                       sellable=_sellable(pos, quote_provider, min_close_bid))
+                       sellable=_sellable(pos, exit_qp, min_close_bid))
                 continue
             _exit_position(conn, pos, mid=mid, entry_pc=entry_pc, contracts=contracts,
                            reason=f"time_stop_{time_stop_dte}dte", real_submit=real_submit,
-                           broker=broker, quote_provider=quote_provider, min_close_bid=min_close_bid,
+                           broker=broker, quote_provider=exit_qp, min_close_bid=min_close_bid,
                            today=today, as_of_iso=as_of_iso, underlying_price_of=underlying_price_of,
                            conv_map=conv_map, res=res, counter="time_stopped", clock=clock)
 
+    res.exit_feed_fallback = int(getattr(exit_qp, "fallbacks", 0) or 0) - fallbacks_before
     return res
 
 

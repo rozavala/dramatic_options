@@ -207,6 +207,76 @@ class AlpacaQuoteProvider:
         return bid if (bid is not None and bid >= 0) else None
 
 
+class FallbackQuoteProvider:
+    """#583: the real book's EXIT quotes: ``primary`` (the ``data_feed.option_exit`` feed, OPRA), and for a contract
+    whose primary quote is not usable, ``fallback`` (the ``option_monitor`` feed the marks read, indicative).
+
+    On the first exit drill (2026-12-17, D1) the indicative bid was 0.01 while OPRA showed 0.06/0.07 on the same
+    contract at the same second, so the monitor refused to sell a sellable contract. The exit decision (the bid-floor
+    test) and the sell limit now read the tradable market; marks do not change.
+
+    The feed is chosen once per contract per instance (one instance per monitor pass), from its primary BID: usable when
+    the read does not raise and returns a finite number ≥ 0 (a 0.00 bid is the real market and is used, unsellable).
+    Otherwise the contract reads ``fallback`` for the rest of the pass, both its bid and its mid, so a bid and the mid
+    used to derive an ask never mix feeds; a WARNING names the contract and why, and ``fallbacks`` counts it. A
+    premium-feed lapse therefore never blinds or blocks an exit, and never passes silently. A ``fallback`` read error
+    propagates unchanged (each exit path already handles one)."""
+
+    def __init__(self, primary, fallback, *, primary_name: str = "opra", fallback_name: str = "indicative") -> None:
+        self._primary, self._fallback = primary, fallback
+        self._primary_name, self._fallback_name = primary_name, fallback_name
+        self._chosen: dict[str, object] = {}
+        self.fallbacks = 0
+
+    def feed_of(self, contract_symbol: str) -> str | None:
+        """The feed name this pass read ``contract_symbol`` from, or None if not read yet."""
+        src = self._chosen.get(contract_symbol)
+        if src is None:
+            return None
+        return self._primary_name if src is self._primary else self._fallback_name
+
+    def _source(self, contract_symbol: str):
+        src = self._chosen.get(contract_symbol)
+        if src is not None:
+            return src
+        why = None
+        try:
+            bid = self._primary.option_bid(contract_symbol)
+            if bid is None:
+                why = "no quote"
+            elif not (isinstance(bid, int | float) and math.isfinite(bid) and bid >= 0):
+                why = f"unusable bid {bid!r}"
+        except Exception as e:  # noqa: BLE001 — a lapse or an outage on the exit feed must not stop an exit
+            why = f"read failed: {e}"
+        if why is None:
+            src = self._primary
+        else:
+            src = self._fallback
+            self.fallbacks += 1
+            log.warning("exit feed: %s quote for %s unusable (%s) — its exit decision and sell limit read the %s "
+                        "quote this pass (#583)", self._primary_name, contract_symbol, why, self._fallback_name)
+        self._chosen[contract_symbol] = src
+        return src
+
+    def option_bid(self, contract_symbol: str) -> float | None:
+        return self._source(contract_symbol).option_bid(contract_symbol)
+
+    def option_mid(self, contract_symbol: str) -> float | None:
+        return self._source(contract_symbol).option_mid(contract_symbol)
+
+
+def build_exit_quote_provider(data_feed: dict, marks, make_exit_provider):
+    """The quote provider the real book's exits read (#583), one per monitor pass. ``marks`` is the pass's
+    ``option_monitor`` provider; ``make_exit_provider()`` builds the ``option_exit`` feed's provider and is called only
+    when that feed differs from the mark feed. The L2 tick (``orchestrator``) and the exit drill
+    (``scripts/drill_exit_paths.py``) both build theirs here, so the drill exercises the L2's exit feed."""
+    mark_feed = data_feed.get("option_monitor", "indicative")
+    exit_feed = data_feed.get("option_exit", mark_feed)   # config_loader's default: exits read the mark feed
+    if exit_feed == mark_feed:
+        return marks
+    return FallbackQuoteProvider(make_exit_provider(), marks, primary_name=exit_feed, fallback_name=mark_feed)
+
+
 class StaticQuoteProvider:
     """Offline quote provider: a fixed ``{contract_symbol: mid}`` map (tests / replay).
 

@@ -8,6 +8,20 @@ Maintained by CC; updated on every ruling, clock change, staged-PR change, or pe
 The header's absence is itself a signal.
 
 ## Rulings in force
+- **Operator word 2026-12-17 (#583; "let's do A on #583"): option A — the real book's EXITS read OPRA; marks stay
+  indicative. Effective at the Mon 2027-01-04 L1 (boundary B); draft PR, merged on the 01-02/03 weekend on the
+  operator's "merge".** Evidence: the #466 drill's D1 (12-17 10:04 ET) refused to sell SOFI261224C00013500 because
+  indicative bid 0.01 (under `min_close_bid` 0.05) while OPRA showed 0.06/0.07 at the same second; the six real
+  positions' bids differed 3–6% either sign at the 12-17 close.
+  - **What moves:** a new role `data_feed.option_exit = "opra"`: the sellable-bid / bid-floor test (#537/#558/#563),
+    the SELL_TO_CLOSE limit and a vertical's close credit.
+  - **What does not:** the mark (`option_monitor` indicative), unrealized P&L, drawdown and the kill rule's drawdown
+    leg, the profit-take/time-stop triggers, the DRY_RUN in-DB close at mark, the null books (shadow, 3A, 3B, still on
+    indicative throughout), the gate, every frozen number; `frame_version` does not move.
+  - **Fallback:** an unusable OPRA quote (lapse, error, empty) → that contract's indicative quote for that pass,
+    WARNING + `exit_feed_fallback=N` (Monitor line; run note when N > 0; a nightly-grade finding). Never blocks an exit.
+  - **Stamp:** `runs.data_feed` gains `"option_exit": "opra"` (every run from the deploy); no `model_mix` key.
+    Governing text: `PREREG_DATA_FEED_OPRA_SEQUENCING.md` §9 (supersession note in `PREREG_THEMATIC_CONVEXITY.md`).
 - **Operator word 2026-12-08 ("Yes", to CC's suggestions; Q1 of `records/2026-12-08_t4_conditions_evidence_read.md`,
   PR #572): T4 condition (2), option 2B, is read as counts for the real book.** The REAL book needs ≥ 5 resolved
   positions across ≥ 2 exit paths (counts; no CI required at that size). Its confidence interval is shown from n = 8,
@@ -436,7 +450,8 @@ The header's absence is itself a signal.
   carry confirmation). At W50 (5/10): 270 repeats, 0 at/above MODERATE ⇒ Read 1 on course for "not evaluable" (pre-stated
   as likely; no trigger); Read 2 evaluable, 100% `include` majority match so far.
 - **Weekend 2027-01-02/03 → Mon 2027-01-04 L1 (the next boundary B):** the model refresh (if ready), draft #576 (backfill idle
-  ceiling 5 → 8; the operator's merge), and the anthropic page back to $10.
+  ceiling 5 → 8; the operator's merge), the #583 exit feed (exits read OPRA, `runs.data_feed` + `option_exit`; the
+  operator's merge), and the anthropic page back to $10.
 - **January 2027 (first L1):** `council.monthly_spend_page_usd.anthropic` back to $10 (dated edit, §10.12).
 
 ## Board & book

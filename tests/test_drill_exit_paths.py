@@ -30,7 +30,7 @@ import notify
 import orchestrator
 import risk
 from clock import FixedClock
-from convexity_data import StaticQuoteProvider
+from convexity_data import StaticQuoteProvider, build_exit_quote_provider
 from convexity_gate import Contract
 
 REPO = Path(__file__).resolve().parents[1]
@@ -130,15 +130,27 @@ class FakeVenue:
 
 
 class FakeMarket:
+    """The venue's own quotes are the tradable market (OPRA). ``indicative`` overrides what the mark feed shows for
+    the contracts it names (#583: the two feeds disagree)."""
+
     def __init__(self, venue, clock, spot=11.4):
         self.venue, self.clock, self.spot = venue, clock, spot
         self.blank = False          # no usable quote at all (a dead feed)
+        self.indicative: dict = {}
 
-    def quotes(self):
+    @staticmethod
+    def _static(q):
+        return StaticQuoteProvider({s: (b + a) / 2 for s, (b, a) in q.items()}, bids={s: b for s, (b, _) in q.items()})
+
+    def quotes(self):               # the mark feed (data_feed.option_monitor)
         if self.blank:
             return StaticQuoteProvider({}, bids={})
-        q = self.venue.quotes
-        return StaticQuoteProvider({s: (b + a) / 2 for s, (b, a) in q.items()}, bids={s: b for s, (b, _) in q.items()})
+        return self._static({**self.venue.quotes, **self.indicative})
+
+    def exit_quotes(self, marks):   # the L2's exit wiring over the real builder (data_feed.option_exit)
+        return build_exit_quote_provider(BASE_CONFIG["data_feed"], marks,
+                                         lambda: StaticQuoteProvider({}, bids={}) if self.blank
+                                         else self._static(self.venue.quotes))
 
     def underlying_price(self, symbol):
         return self.spot
@@ -504,6 +516,19 @@ def test_profit_take_sells_and_reconciles_to_closed(env, capsys):
     assert len(_sells(env)) == 1 and float(_sells(env)[0].limit_price) == 0.20
     out = capsys.readouterr().out
     assert "verdict: MATCH" in out and "CHECK FAIL" not in out
+
+
+def test_profit_take_sells_on_the_opra_bid_when_indicative_is_under_the_floor(env, capsys):
+    # #583, the D1 shape: the mark feed (indicative) shows a penny bid under min_close_bid while the tradable market
+    # (OPRA, the venue) bids 0.20. The drill builds its exits as the L2 does, so it sells at the OPRA bid.
+    db = _open(env, "profit-take")
+    env.market.indicative = {OTM: (0.01, 0.02)}
+    assert env.run("--path", "profit-take", "--db", str(db), "--step", "tick", "--send") == 0
+    row = _rows(db)[0]
+    assert row["status"] == "closed" and row["exit_reason"] == "profit_take_0.01x"
+    assert [float(o.limit_price) for o in _sells(env)] == [0.20]
+    out = capsys.readouterr().out
+    assert "pt_unsellable_bid=0" in out and "exit_feed_fallback=0" in out and "verdict: MATCH" in out
 
 
 def test_time_stop_sells_and_closes(env):

@@ -612,7 +612,7 @@ def regime_panel(conn, config: dict, *, now: datetime | None = None) -> dict:
                                "WHERE council_health IS NOT NULL ORDER BY id DESC LIMIT 1") or [None])[0]
 
     feeds = {"run_id": None, "as_of": None, "frame_version": None, "equity_bars": None,
-             "option_gate": None, "option_monitor": None, "dualread_veto_until": None}
+             "option_gate": None, "option_monitor": None, "option_exit": None, "dualread_veto_until": None}
     if feed_row is not None:
         feeds["run_id"], feeds["as_of"] = feed_row["id"], feed_row["started_at"]
         feeds["frame_version"] = feed_row["frame_version"]
@@ -624,6 +624,7 @@ def regime_panel(conn, config: dict, *, now: datetime | None = None) -> dict:
             feeds["equity_bars"] = df.get("equity_bars")
             feeds["option_gate"] = df.get("option_gate")
             feeds["option_monitor"] = df.get("option_monitor")
+            feeds["option_exit"] = df.get("option_exit")   # #583; absent from stamps before 2027-01-04 → None
             feeds["dualread_veto_until"] = df.get("dualread_disagree_veto_until")
 
     until = feeds["dualread_veto_until"]
