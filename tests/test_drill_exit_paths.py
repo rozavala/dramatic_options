@@ -142,6 +142,7 @@ class FakeMarket:
     def __init__(self, venue, clock, spot=11.4):
         self.venue, self.clock, self.spot = venue, clock, spot
         self.blank = False          # no usable quote at all (a dead feed)
+        self.exit_blank = False     # only the exit feed (OPRA) has nothing
         self.indicative: dict = {}
 
     @staticmethod
@@ -175,7 +176,7 @@ class _VenueChain:
         self._m = market
 
     def option_quote_tuples(self, underlying, *, feed=None):
-        if self._m.blank:
+        if self._m.blank or self._m.exit_blank:
             return []
         return [{"symbol": s, "bid": b, "ask": a, "ts": self._m.clock.now()}
                 for s, (b, a) in self._m.venue.quotes.items() if s.startswith(underlying)]
@@ -582,6 +583,28 @@ def test_resting_quotes_pass_the_exit_feed_fallback_count_through(env):
     rq = drill.RestingQuotes(fb, 2.0)
     assert rq.option_bid(OTM) == pytest.approx(0.48)   # ask (0.24) × 2 from the fallback quote
     assert rq.fallbacks == fb.fallbacks == 1 and rq.feed_of(OTM) == "indicative"
+
+
+def test_resting_quotes_pass_the_mark_only_flag_to_the_exit_feed(env):
+    # #584: the monitor SETS mark_only_pass on the provider it is given; through the wrapper it must reach the
+    # FallbackQuoteProvider, so a closed-market tick's fallback is counted mark-only (INFO), not as a lapse.
+    marks = StaticQuoteProvider({OTM: 0.22}, bids={OTM: 0.20})
+    env.market.blank = True
+    fb = env.market.exit_quotes(marks)
+    rq = drill.RestingQuotes(fb, 2.0)
+    rq.mark_only_pass = True
+    assert fb.mark_only_pass is True and rq.mark_only_pass is True
+    rq.option_bid(OTM)
+    assert (fb.fallbacks, fb.fallbacks_mark_only) == (0, 1)
+
+
+def test_a_closed_market_resting_close_tick_reports_its_fallback_as_mark_only(env, capsys):
+    db = _open(env, "resting-close")
+    _at(env, DAY1, False)
+    env.market.exit_blank = True    # the exit feed has nothing (closed market): the position falls back
+    env.run("--path", "resting-close", "--db", str(db), "--step", "tick", "--send")
+    out = capsys.readouterr().out
+    assert "exit_feed_fallback=0 (-) exit_feed_fallback_mark_only=1" in out
 
 
 def test_the_real_alpaca_market_builds_the_l2_exit_feed(monkeypatch):

@@ -24,6 +24,8 @@ entitlement path isn't exercised yet — the classifier ships now for PR3.
 
 from __future__ import annotations
 
+import math
+
 VALID_EQUITY = ("iex", "sip")
 # #583: the exit feed's intra-session age bound, config ``monitor.exit_quote_max_age_s`` (that config value is the one
 # place to change it; this is only the default when the key is absent). None = no intra-session bound: an exit quote
@@ -58,6 +60,19 @@ def validate(block: dict) -> None:
             raise FeedConfigError(
                 f"config.data_feed.{role}={val!r} is invalid; expected one of {allowed}"
             )
+
+
+def validate_exit_quote_max_age(value) -> None:
+    """#584: ``monitor.exit_quote_max_age_s`` is ``None`` (no intra-session bound) or a positive finite number of
+    seconds. Anything else (a string such as ``"2m"``, a bool, 0, a negative, NaN) raises :class:`FeedConfigError`, so
+    a typo fails CLOSED at load instead of silently moving which feed prices an exit."""
+    if value is None:
+        return
+    ok = isinstance(value, int | float) and not isinstance(value, bool) and math.isfinite(value) and value > 0
+    if not ok:
+        raise FeedConfigError(
+            f"config.monitor.exit_quote_max_age_s={value!r} is invalid; expected null (same-session only) or a "
+            f"positive number of seconds")
 
 
 def to_equity_feed(name: str):

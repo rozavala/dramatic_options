@@ -66,7 +66,7 @@ from council.router import BudgetExceeded, FakeRouter, RouterError, build_router
 from council.wiring import council_to_themes
 from discovery import MarkerParams, scan_baskets
 from feeds import to_equity_feed, to_option_feed
-from monitor import monitor_positions, reconcile_pending
+from monitor import fallback_kinds_text, monitor_positions, reconcile_pending
 from paper_loop import drawdown_since, kill_rule_status, run_paper_cycle
 from risk import kill_switch_active
 from sentinel_scoring import resolve_due_references
@@ -1291,16 +1291,18 @@ def run_once(cli_live: bool = False, demo: bool = False, monitor_only: bool = Fa
         )
         log.info(
             "Monitor: marked=%d closed=%d (expiry=%d profit=%d time=%d) deferred=%d orphaned=%d pt_unsellable_bid=%d "
-            "read_errors=%d exit_feed_fallback=%d (mark-only pass: %d) unmarked=%d realized=$%.0f",
+            "read_errors=%d exit_feed_fallback=%d (%s) (mark-only pass: %d) unmarked=%d realized=$%.0f",
             mres.marked, mres.closed, mres.expired, mres.profit_taken, mres.time_stopped,
             mres.deferred, mres.orphaned, mres.pt_unsellable_bid, mres.read_errors, mres.exit_feed_fallback,
-            mres.exit_feed_fallback_mark_only, mres.unmarked, mres.realized_pnl,
+            fallback_kinds_text(mres.exit_feed_fallback_kinds), mres.exit_feed_fallback_mark_only, mres.unmarked,
+            mres.realized_pnl,
         )
         if mres.exit_feed_fallback:
             # #583: durable beside the per-position WARNING (journald rotates; the runs row doesn't). Never raises.
             # Open-market fallbacks only: a mark-only pass's (stale by construction, #584 N1) are on the log line.
             try:
-                append_run_note(conn, run_id, f"exit_feed_fallback={mres.exit_feed_fallback} (exit quotes read from "
+                append_run_note(conn, run_id, f"exit_feed_fallback={mres.exit_feed_fallback} "
+                                              f"({fallback_kinds_text(mres.exit_feed_fallback_kinds)}) (exit quotes read from "
                                               f"{config['data_feed']['option_monitor']}, not "
                                               f"{config['data_feed']['option_exit']})")
             except Exception as e:  # noqa: BLE001 — a note, never a reason to stop the cycle

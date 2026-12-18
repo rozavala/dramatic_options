@@ -225,8 +225,9 @@ a fallback), and its timestamp is on today's ET date (nor more than 5 s ahead of
 intra-session age bound** (`monitor.exit_quote_max_age_s: null`, the one place to change it; a positive number would
 also reject a quote older than that many seconds). The bound is a plumbing setting on a data read, not a strategy
 number: it only decides which feed is read. It is stamped (`runs.data_feed.option_exit_max_age_s`, JSON `null`), so
-**changing it is a dated, record-segmenting edit**. Every exit record still carries the quote's `age_s`, so the
-record can size it. A vertical's two legs are tested together and read ONE feed: if either leg is unusable on OPRA,
+**changing it is a dated, record-segmenting edit**. The exit record carries the quote's `age_s` whenever the exit
+feed was read and the quote reached the timestamp test (a read error, no quote, a one-sided or crossed quote, or a
+missing timestamp has none), so the record can size it. A vertical's two legs are tested together and read ONE feed: if either leg is unusable on OPRA,
 both are priced from indicative, never a mix.
 
 **Why same-session only (the measurement, Fri 2026-12-18).** The draft bound was 120 s. The operator's quote-age
@@ -244,17 +245,22 @@ drill's SOFI; 0 read errors) gave OPRA quote ages, in seconds:
 | PL270115C00040000 | 2784 | 6186 | 8587 | 100% |
 
 Overall 22% of OPRA reads were older than 120 s (15% > 300 s, 9% > 1800 s). The indicative quote carried the same
-timestamp as OPRA's (ages equal to the second), so a quote's age says "the NBBO has not changed", not "the feed is
+timestamp as OPRA's (242 of 273 OPRA/indicative timestamp pairs were identical and the other 31 differed by 1 s (sequential reads)), so a quote's age says "the NBBO has not changed", not "the feed is
 unhealthy". A 120 s bound would have sent TITN to the indicative fallback half the time and PL always: it defeats
 option A on exactly the thin contracts it is for.
 
 **Fail-soft, never silent (the §7 principle, kept).** An unusable OPRA quote (an entitlement lapse, a timeout or any
-read error, an empty chain, no quote, 0/0, no ask, crossed, stale) falls back, for that position and that monitor
+read error, an empty chain, no quote, 0/0, no ask, crossed, an earlier session's) falls back, for that position and that monitor
 pass, to the indicative quote (bid and mid together). It is never orphaned, paged or sold off the unusable quote. Each
 fallback is a WARNING naming the contract(s), both feeds and the reason, and is counted: `exit_feed_fallback` on the
-Monitor log line and, when non-zero, in the run's note (a nightly-grade finding). A vertical close priced off the mark
+Monitor log line and, when non-zero, in the run's note (a nightly-grade finding). The WARNING, the exit record
+(`unusable_kind`), the Monitor line and the run note name the reason's kind, e.g. `exit_feed_fallback=1
+(earlier_session:1)`. The kinds are `read_failed` (the feed lapse: an entitlement error, a timeout, any read error),
+`no_quote`, `one_sided`, `crossed`, `no_timestamp`, `earlier_session`, `future_timestamp`, `too_old` (only with a
+positive bound) and `vertical_mark_credit`; a position counts once per kind among its legs. `earlier_session` at the
+09:30 ET tick on a thin contract means "no opening quote yet", not a lapse. A vertical close priced off the mark
 because its legs give no positive credit is counted and warned the same way. **On a mark-only (closed-market) pass**
-the last OPRA quote is stale by construction; a fallback there sells nothing, so it is logged at INFO and counted
+the last OPRA quote can be from an earlier session (pre-open); a fallback there sells nothing, so it is logged at INFO and counted
 apart (`exit_feed_fallback_mark_only`, on the Monitor line only, not in the run note and not a grade finding), keeping
 the WARNING and the run note the signal of a real lapse in session. A read error's text is cut to 300 characters
 before it is stored or logged. An OPRA lapse therefore never blinds risk

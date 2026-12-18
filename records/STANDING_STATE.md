@@ -26,14 +26,18 @@ The header's absence is itself a signal.
     (`monitor.exit_quote_max_age_s: null`; §9 amendment 2026-12-18 on PR #584, from the quote-age measurement
     `~/drill-2026-12/quote_age.csv`, Fri 12-18, 39 reads 09:33–15:54 ET over the six held contracts plus the drill's
     SOFI, 0 read errors: 22% of OPRA reads were > 120 s old, TITN270617C00030000 49% and PL270115C00040000 100%, and
-    the indicative quote carried the same timestamp, so age means "the NBBO has not changed", not "the feed is
+    the indicative quote carried OPRA's timestamp (242 of 273 pairs identical, 31 differing by 1 s: sequential
+    reads), so age means "the NBBO has not changed", not "the feed is
     unhealthy"; a 120 s bound would have defeated option A on the thin contracts). Residuals: a same-session quote
     hours old is accepted (PL's 0.00 bid standing 2.4 h is the market, correctly unsellable); a frozen-feed outage is
     not detectable by age while both feeds share timestamps (#585). Else → that position's indicative quote for the pass (a vertical's legs together), WARNING +
     `exit_feed_fallback=N` (Monitor line; run note when N > 0; a nightly-grade finding). Never blocks an exit. On a
     mark-only pass the fallback is INFO and counted apart (`exit_feed_fallback_mark_only`, not a finding).
-  - **Record:** each triggered exit writes `rationale.exit_quote` (feed used, both feeds' bid/ask/ts, the exit quote's
-    `age_s`). Wide OPRA
+  - **Record:** each triggered exit writes `rationale.exit_quote` (feed used, both feeds' bid/ask/ts; the exit quote's
+    `age_s` when the exit feed was read and the quote reached the timestamp test; `unusable_kind`). Fallbacks name
+    their reason kind (`exit_feed_fallback=1 (earlier_session:1)`): `earlier_session` at the 09:30 ET tick on a thin
+    contract is "no opening quote yet" (PL #1's orphaned time-stop re-triggers daily until 01-15); a lapse is
+    `read_failed`. Wide OPRA
     quotes: no threshold; sized from that record first (#585).
   - **OPRA is read** only for a triggered exit (incl. each tick of an orphaned row's re-triggering time-stop).
   - **Stamp:** `runs.data_feed` gains `"option_exit": "opra"` and `"option_exit_max_age_s": null` (every run from

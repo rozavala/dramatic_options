@@ -417,7 +417,7 @@ class AlpacaMarket:
 
     def exit_quotes(self, marks):
         """#583: the exit quotes the L2 tick reads, built by the same ``build_exit_quote_provider`` (the
-        ``data_feed.option_exit`` feed, falling back per contract to ``marks``)."""
+        ``data_feed.option_exit`` feed, falling back per position to ``marks``)."""
         from convexity_data import AlpacaQuoteProvider, build_exit_quote_provider
         from feeds import to_option_feed
 
@@ -446,6 +446,15 @@ class RestingQuotes:
 
     def __getattr__(self, name):   # #583: fallbacks, feed_of, group, snapshot pass through to the exit quotes
         return getattr(self._inner, name)
+
+    @property
+    def mark_only_pass(self) -> bool:   # #584: the monitor SETS this; it must reach the provider, not stop here
+        return bool(getattr(self._inner, "mark_only_pass", False))
+
+    @mark_only_pass.setter
+    def mark_only_pass(self, value: bool) -> None:
+        if hasattr(self._inner, "mark_only_pass"):
+            self._inner.mark_only_pass = value
 
     def option_mid(self, s):
         return self._inner.option_mid(s)
@@ -625,7 +634,8 @@ def _monitor(ctx, quotes, *, dry_run: bool, mark_only: bool, exits=None):
         f"marked={res.marked} closed={res.closed} closing={res.closing} profit_taken={res.profit_taken} "
         f"time_stopped={res.time_stopped} expired={res.expired} deferred={res.deferred} orphaned={res.orphaned} "
         f"pt_unsellable_bid={res.pt_unsellable_bid} read_errors={res.read_errors} "
-        f"exit_feed_fallback={res.exit_feed_fallback} exit_feed_fallback_mark_only={res.exit_feed_fallback_mark_only} "
+        f"exit_feed_fallback={res.exit_feed_fallback} ({monitor.fallback_kinds_text(res.exit_feed_fallback_kinds)}) "
+        f"exit_feed_fallback_mark_only={res.exit_feed_fallback_mark_only} "
         f"unmarked={res.unmarked} realized=${res.realized_pnl:,.2f}")
     return res
 

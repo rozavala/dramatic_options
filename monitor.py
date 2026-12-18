@@ -117,6 +117,12 @@ def _maybe_resolve_proposal(
     state.resolve_proposal(conn, int(pid), outcome=outcome, brier=b, resolved_at=as_of)
 
 
+def fallback_kinds_text(kinds: dict[str, int]) -> str:
+    """``exit_feed_fallback`` by reason kind for a log line or run note (#584): ``"earlier_session:1, read_failed:2"``,
+    sorted; ``"-"`` when none."""
+    return ", ".join(f"{k}:{n}" for k, n in sorted(kinds.items())) or "-"
+
+
 @dataclass
 class MonitorResult:
     marked: int = 0
@@ -133,6 +139,8 @@ class MonitorResult:
     read_errors: int = 0      # #565: a triggered real exit whose quote read raised or was non-numeric: open, paged
     exit_feed_fallback: int = 0   # #583: exit quotes read from the mark feed because the exit feed's was unusable
     exit_feed_fallback_mark_only: int = 0   # #584 N1: the same on a mark-only pass (stale by construction; not a finding)
+    # #584: ``exit_feed_fallback`` by reason kind (convexity_data.FALLBACK_KINDS); a position counts once per kind
+    exit_feed_fallback_kinds: dict[str, int] = field(default_factory=dict)
     unmarked: int = 0
     realized_pnl: float = 0.0
     notes: list[str] = field(default_factory=list)
@@ -221,6 +229,7 @@ def monitor_positions(
         exit_qp.mark_only_pass = bool(mark_only)   # #584 N1: closed-market quotes are stale by construction
     fallbacks_before = int(getattr(exit_qp, "fallbacks", 0) or 0)
     fallbacks_mo_before = int(getattr(exit_qp, "fallbacks_mark_only", 0) or 0)
+    kinds_before = dict(getattr(exit_qp, "fallback_kinds", None) or {})
     exits = config.get("convexity_exits", {})
     profit_mult = float(exits.get("profit_take_multiple", 4.0))
     time_stop_dte = int(exits.get("time_stop_dte", 21))
@@ -331,6 +340,9 @@ def monitor_positions(
 
     res.exit_feed_fallback += int(getattr(exit_qp, "fallbacks", 0) or 0) - fallbacks_before
     res.exit_feed_fallback_mark_only = int(getattr(exit_qp, "fallbacks_mark_only", 0) or 0) - fallbacks_mo_before
+    for kind, n in dict(getattr(exit_qp, "fallback_kinds", None) or {}).items():
+        if n - kinds_before.get(kind, 0) > 0:
+            res.exit_feed_fallback_kinds[kind] = res.exit_feed_fallback_kinds.get(kind, 0) + n - kinds_before.get(kind, 0)
     return res
 
 
@@ -573,6 +585,8 @@ def _exit_vertical(
         credit = round(float(mid), 2) if mid and mid > 0 else None
         if credit is not None:   # #583: priced off the mark, not the legs' quotes: counted and warned as a fallback
             res.exit_feed_fallback += 1
+            res.exit_feed_fallback_kinds["vertical_mark_credit"] = (
+                res.exit_feed_fallback_kinds.get("vertical_mark_credit", 0) + 1)
             log.warning("vertical close #%d +%s/-%s: no usable credit from the%s leg quotes (long bid %s, short ask %s, "
                         "credit %s) — priced off the mark %.2f (exit_feed_fallback)", pid, contract, short,
                         _feed_tag(quote_provider, contract), long_bid, s_ask, legs_credit, credit)

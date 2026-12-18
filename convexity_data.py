@@ -17,6 +17,7 @@ from __future__ import annotations
 
 import logging
 import math
+from collections import Counter
 from datetime import UTC, date, datetime, timedelta
 from typing import Protocol
 
@@ -218,6 +219,12 @@ class AlpacaQuoteProvider:
         return None if q is None else (q[0], q[1], q[2] if len(q) > 2 else None)
 
 
+# #584: the kind of reason an exit quote was unusable, in the WARNING, the exit record and the run note. At the 09:30 ET
+# tick a thin contract's ``earlier_session`` usually means "no opening quote yet"; a feed lapse is ``read_failed``.
+# ``vertical_mark_credit`` is the monitor's (a vertical close priced off the mark, no positive leg credit).
+FALLBACK_KINDS = ("read_failed", "no_quote", "one_sided", "crossed", "no_timestamp", "earlier_session",
+                  "future_timestamp", "too_old", "vertical_mark_credit")
+
 _MAX_ERR = 300   # #584 review L1: a read error's text is cut here before it is stored or logged (an HTML 503 is ~3 KB)
 
 
@@ -263,9 +270,13 @@ class FallbackQuoteProvider:
         self._seen: dict[str, object] = {}       # contract -> the primary's (bid, ask, ts), or the reason it failed
         self._age: dict[str, float] = {}         # contract -> the primary quote's age (s) when it was judged
         self._why: dict[str, str] = {}
+        self._kind: dict[str, str] = {}         # contract -> the kind of reason it was unusable (FALLBACK_KINDS)
         self.mark_only_pass = False
         self.fallbacks = 0
         self.fallbacks_mark_only = 0
+        # #584: per reason kind, the positions that fell back (a vertical with two kinds counts once in each)
+        self.fallback_kinds: Counter[str] = Counter()
+        self.fallback_kinds_mark_only: Counter[str] = Counter()
 
     def group(self, contracts) -> None:
         """Start a position: its legs' feed is decided together, afresh (no read happens here)."""
@@ -274,6 +285,7 @@ class FallbackQuoteProvider:
             self._groups[c] = members
             self._chosen.pop(c, None)
             self._why.pop(c, None)
+            self._kind.pop(c, None)
 
     def feed_of(self, contract_symbol: str) -> str | None:
         """The feed name this position read ``contract_symbol`` from, or None if not read yet."""
@@ -291,30 +303,35 @@ class FallbackQuoteProvider:
                 self._seen[contract_symbol] = _err(e)
         return self._seen[contract_symbol]
 
-    def _unusable(self, contract_symbol: str) -> str | None:
-        """Why the primary quote for ``contract_symbol`` is not usable for an exit, or None when it is."""
+    def _unusable(self, contract_symbol: str) -> tuple[str, str] | None:
+        """``(kind, why)`` the primary quote for ``contract_symbol`` is not usable for an exit, or None when it is.
+        ``kind`` is one of :data:`FALLBACK_KINDS`."""
         q = self._read(contract_symbol)
         if isinstance(q, str):
-            return q
+            return "read_failed", q
         if q is None:
-            return "no quote"
+            return "no_quote", "no quote"
         bid, ask, ts = q
         if not all(isinstance(x, int | float) and not isinstance(x, bool) and math.isfinite(x) for x in (bid, ask)):
-            return f"not two-sided (bid {bid!r}, ask {ask!r})"
+            return "one_sided", f"not two-sided (bid {bid!r}, ask {ask!r})"
         if bid < 0 or ask <= 0:
-            return f"not two-sided (bid {bid}, ask {ask})"
+            return "one_sided", f"not two-sided (bid {bid}, ask {ask})"
         if ask < bid:
-            return f"crossed (bid {bid}, ask {ask})"
+            return "crossed", f"crossed (bid {bid}, ask {ask})"
         if not isinstance(ts, datetime):
-            return f"no quote timestamp ({ts!r})"
+            return "no_timestamp", f"no quote timestamp ({ts!r})"
         now = self._now()
         ts_aware = ts if ts.tzinfo is not None else ts.replace(tzinfo=UTC)
         age = (now - ts_aware).total_seconds()
         self._age[contract_symbol] = age
-        too_old = self._max_age is not None and age > self._max_age
-        if et_date(ts_aware) != et_date(now) or too_old or age < -5.0:
-            bound = "today's session" if self._max_age is None else f"max {self._max_age:g}s, today's session"
-            return f"stale age={age:.0f}s (quote at {ts_aware.isoformat()}; {bound})"
+        bound = "today's session" if self._max_age is None else f"max {self._max_age:g}s, today's session"
+        why = f"stale age={age:.0f}s (quote at {ts_aware.isoformat()}; {bound})"
+        if age < -5.0:
+            return "future_timestamp", why
+        if et_date(ts_aware) != et_date(now):
+            return "earlier_session", why
+        if self._max_age is not None and age > self._max_age:
+            return "too_old", why
         return None
 
     def _source(self, contract_symbol: str):
@@ -322,21 +339,25 @@ class FallbackQuoteProvider:
         if src is not None:
             return src
         members = self._groups.get(contract_symbol, (contract_symbol,))
-        bad = {m: w for m in members if (w := self._unusable(m))}
+        bad = {m: kw for m in members if (kw := self._unusable(m))}
         src = self._fallback if bad else self._primary
         for m in members:
             self._chosen[m] = src
         if bad:
-            self._why.update(bad)
+            for m, (kind, why) in bad.items():
+                self._kind[m], self._why[m] = kind, why
+            kinds = sorted({kind for kind, _ in bad.values()})
             msg = ("exit feed: %s quote unusable for %s (%s) — the exit decision and sell price of %s read the %s "
                    "quote%s (#583)")
-            args = (self.primary_name, ", ".join(bad), "; ".join(f"{m}: {w}" for m, w in bad.items()),
+            args = (self.primary_name, ", ".join(bad), "; ".join(f"{m}: [{k}] {w}" for m, (k, w) in bad.items()),
                     "/".join(members), self.fallback_name)
             if self.mark_only_pass:
                 self.fallbacks_mark_only += 1
+                self.fallback_kinds_mark_only.update(kinds)
                 log.info(msg, *args, " on this mark-only pass (nothing is sold)")
             else:
                 self.fallbacks += 1
+                self.fallback_kinds.update(kinds)
                 log.warning(msg, *args, " this pass")
         return src
 
@@ -362,6 +383,7 @@ class FallbackQuoteProvider:
                         leg["age_s"] = round(self._age[c], 1)
                     if c in self._why:
                         leg["unusable"] = self._why[c]
+                        leg["unusable_kind"] = self._kind.get(c)
                 else:
                     leg[self.primary_name] = "not read"
                 try:

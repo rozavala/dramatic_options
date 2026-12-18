@@ -17,7 +17,7 @@ from typing import Any
 
 from dotenv import load_dotenv
 
-from feeds import FeedConfigError
+from feeds import FeedConfigError, validate_exit_quote_max_age
 from feeds import validate as validate_data_feed
 
 BASE_DIR = Path(__file__).resolve().parent
@@ -99,6 +99,11 @@ def load_config() -> dict[str, Any]:
         df["_dualread_reverted"] = True  # provenance for the stamp/log (a comment key, dropped from frame)
     try:
         validate_data_feed(df)
+        # #584: the exit feed's age bound decides which feed prices a real exit; a bad value fails closed here.
+        mon = config.get("monitor", {})
+        if not isinstance(mon, dict):
+            raise FeedConfigError(f"config.monitor must be an object, got {type(mon).__name__}")
+        validate_exit_quote_max_age(mon.get("exit_quote_max_age_s"))
     except FeedConfigError as e:
         raise ConfigError(str(e)) from e
 

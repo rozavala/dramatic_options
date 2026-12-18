@@ -198,6 +198,12 @@ def test_a_profit_take_with_both_bids_sellable_sells_at_the_opra_bid(convexity_d
 # ── the fallback: usable or not; never blinded, never silent ───────────────────────────────────────────────────────
 
 STALE = NOW - timedelta(seconds=121)
+# #584: the reason kind each unusable case reports (a feed lapse is read_failed; earlier_session at the 09:30 tick on a
+# thin contract is "no opening quote yet")
+KIND_OF = {"entitlement-lapse": "read_failed", "timeout": "read_failed", "empty-chain": "no_quote",
+           "no-quote": "one_sided", "nan-bid": "one_sided", "zero-zero": "one_sided", "no-ask": "one_sided",
+           "crossed": "crossed", "yesterday": "earlier_session", "no-timestamp": "no_timestamp",
+           "future-timestamp": "future_timestamp"}
 YESTERDAY = NOW - timedelta(days=1)
 
 
@@ -207,7 +213,8 @@ YESTERDAY = NOW - timedelta(days=1)
     {C: (0.06, 0.07, NOW + timedelta(seconds=60))},
 ], ids=["entitlement-lapse", "timeout", "empty-chain", "no-quote", "nan-bid", "zero-zero", "no-ask", "crossed",
         "yesterday", "no-timestamp", "future-timestamp"])
-def test_an_unusable_opra_quote_falls_back_to_indicative_warns_and_counts(convexity_db, caplog, opra):
+def test_an_unusable_opra_quote_falls_back_to_indicative_warns_and_counts(convexity_db, caplog, opra, request):
+    kind = KIND_OF[request.node.callspec.id]
     pid = _open(convexity_db)
     _, marks, exits = _providers({C: (0.06, 0.07)}, opra)
     broker = _FakeBroker()
@@ -217,8 +224,9 @@ def test_an_unusable_opra_quote_falls_back_to_indicative_warns_and_counts(convex
     assert (res.exit_feed_fallback, res.orphaned) == (1, 0)
     warn = [r.getMessage() for r in caplog.records if r.levelno == logging.WARNING and "exit feed" in r.getMessage()]
     assert len(warn) == 1 and C in warn[0] and "opra quote unusable" in warn[0] and "the indicative quote" in warn[0]
+    assert f"{C}: [{kind}] " in warn[0] and res.exit_feed_fallback_kinds == {kind: 1}   # #584: the reason's kind
     note = _exit_quote(convexity_db, pid)
-    assert note["feed"] == "indicative" and note["legs"][C]["unusable"]
+    assert note["feed"] == "indicative" and note["legs"][C]["unusable"] and note["legs"][C]["unusable_kind"] == kind
     assert _row(convexity_db, pid, "mark")["mark"] == pytest.approx(0.065)
 
 
@@ -235,6 +243,7 @@ def test_a_configured_positive_age_bound_still_enforces(convexity_db, caplog):
         res = _tick(convexity_db, marks, exits, broker=broker)
     assert [s["limit"] for s in broker.sells] == [0.06] and res.exit_feed_fallback == 1
     assert any("max 120s, today's session" in r.getMessage() for r in caplog.records)
+    assert res.exit_feed_fallback_kinds == {"too_old": 1}
     assert _exit_quote(convexity_db, pid)["feed"] == "indicative"
 
 
@@ -319,6 +328,7 @@ def test_a_vertical_close_priced_off_the_mark_is_counted_and_warned(convexity_db
         res = _tick(convexity_db, marks, exits, broker=broker)
     assert [s["limit_price"] for s in broker.spreads] == [0.07] and res.exit_feed_fallback == 1
     assert any("priced off the mark" in r.getMessage() for r in caplog.records if r.levelno == logging.WARNING)
+    assert res.exit_feed_fallback_kinds == {"vertical_mark_credit": 1}
 
 
 # ── config: a validated role, the shipped values, the stamp ────────────────────────────────────────────────────────
@@ -379,10 +389,10 @@ def test_the_regime_readout_shows_the_exit_feed_and_none_before_it_was_stamped(c
 
 # ── the L2 wiring (run_once on a fake Alpaca client) ───────────────────────────────────────────────────────────────
 
-def _spy_books(monkeypatch, seen, fallbacks=2):
+def _spy_books(monkeypatch, seen, fallbacks=2, kinds=None):
     def monitor(**kw):
         seen["monitor"] = kw
-        return MonitorResult(exit_feed_fallback=fallbacks)
+        return MonitorResult(exit_feed_fallback=fallbacks, exit_feed_fallback_kinds=dict(kinds or {}))
 
     def shadow(**kw):
         seen["shadow"] = kw
@@ -598,3 +608,59 @@ def test_a_failing_exit_read_is_kept_for_the_pass_not_repeated_per_position(conv
     client, marks, exits = _providers({C: (0.06, 0.07)}, TIMEOUT)
     res = _tick(convexity_db, marks, exits, broker=_FakeBroker())
     assert client.pulls.count(OptionsFeed.OPRA) == 1 and res.exit_feed_fallback == 2
+
+
+# ── round 4 (#584 final review lows) ───────────────────────────────────────────────────────────────────────────────
+
+@pytest.mark.parametrize("bad", ["2m", True, 0, -5, float("nan"), "120"])
+def test_a_bad_exit_quote_age_bound_fails_closed_at_load(tmp_path, monkeypatch, bad):
+    with pytest.raises(config_loader.ConfigError, match="exit_quote_max_age_s"):
+        _load_with(tmp_path, monkeypatch, lambda c: c["monitor"].__setitem__("exit_quote_max_age_s", bad))
+
+
+@pytest.mark.parametrize("good", [None, 45, 120.5])
+def test_null_or_a_positive_exit_quote_age_bound_loads(tmp_path, monkeypatch, good):
+    _, got = _load_with(tmp_path, monkeypatch, lambda c: c["monitor"].__setitem__("exit_quote_max_age_s", good))
+    assert got["monitor"]["exit_quote_max_age_s"] == good
+
+
+def test_a_monitor_block_that_is_not_an_object_fails_closed_at_load(tmp_path, monkeypatch):
+    with pytest.raises(config_loader.ConfigError, match="config.monitor"):
+        _load_with(tmp_path, monkeypatch, lambda c: c.__setitem__("monitor", "120"))
+
+
+def test_the_run_note_and_monitor_line_carry_the_fallback_reason_kinds(live, monkeypatch, caplog):  # noqa: F811
+    seen: dict = {}
+    _spy_books(monkeypatch, seen, fallbacks=3, kinds={"earlier_session": 2, "read_failed": 1})
+    with caplog.at_level(logging.INFO):
+        live.run([True], monitor_only=True)
+    conn = state.connect(live.path)
+    note = conn.execute("SELECT note FROM runs ORDER BY id DESC LIMIT 1").fetchone()["note"]
+    assert "exit_feed_fallback=3 (earlier_session:2, read_failed:1) (exit quotes read from indicative, not opra)" in note
+    assert any("exit_feed_fallback=3 (earlier_session:2, read_failed:1)" in r.getMessage() for r in caplog.records)
+
+
+def test_a_vertical_with_two_unusable_kinds_counts_once_per_kind_and_once_in_total(convexity_db):
+    _open(convexity_db, short=SHORT)   # time-stop
+    _, marks, exits = _providers({C: (0.20, 0.24), SHORT: (0.02, 0.04)},
+                                 {C: (0.30, 0.34, YESTERDAY), SHORT: (0.09, 0.05)})
+    res = _tick(convexity_db, marks, exits, broker=_SpreadBroker())
+    assert res.exit_feed_fallback == 1
+    assert res.exit_feed_fallback_kinds == {"crossed": 1, "earlier_session": 1}
+
+
+def test_a_mark_only_fallback_counts_its_kind_apart():
+    _, _, exits = _providers({C: (0.06, 0.07)}, {C: (0.06, 0.07, YESTERDAY)})
+    exits.mark_only_pass = True
+    exits.option_bid(C)
+    assert (dict(exits.fallback_kinds), dict(exits.fallback_kinds_mark_only)) == ({}, {"earlier_session": 1})
+
+
+def test_a_reused_provider_reports_each_tick_its_own_fallback_kinds(convexity_db):
+    _open(convexity_db)
+    _, marks, exits = _providers({C: (0.06, 0.07)}, LAPSE)
+    first = _tick(convexity_db, marks, exits, broker=_FakeBroker())   # sells row 1 off the indicative quote
+    _open(convexity_db)                                                 # a second row triggers on the next tick
+    second = _tick(convexity_db, marks, exits, broker=_FakeBroker())
+    assert (first.exit_feed_fallback, second.exit_feed_fallback) == (1, 1)
+    assert first.exit_feed_fallback_kinds == second.exit_feed_fallback_kinds == {"read_failed": 1}

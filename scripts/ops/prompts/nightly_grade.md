@@ -16,9 +16,12 @@ that differs from the newest banner is a FINDING unless STANDING_STATE records a
 
 0. If today is not a US market day, report that and stop. Otherwise, on EVERY market day and before anything else,
    read the record of today's pages: (a) the notes of today's `runs` rows (the L1 and the L2 `--monitor` ticks): each
-   `market_read: FAILED …`, `entries DROPPED: …`, `exits DEFERRED: …`, `exit_feed_fallback=N …` (#583: in session, a
-triggered exit read the indicative quote because OPRA's was unusable; not paged. A mark-only pass's fallbacks are on
-the Monitor log line as "mark-only pass: N" and are not a finding) or `kill_rule: TRIPPED …` segment (the ENTRIES
+   `market_read: FAILED …`, `entries DROPPED: …`, `exits DEFERRED: …`, `exit_feed_fallback=N (kind:n, …) …` (#583: in session, a
+triggered exit read the indicative quote because OPRA's was unusable; not paged. Quote the kinds. `read_failed` is a
+feed lapse (entitlement, timeout, error). `earlier_session` at the 09:30 ET tick on a thin contract means "no opening
+quote yet", not a lapse: PL #1's orphaned time-stop re-triggers every open-market tick until its 2027-01-15 expiry,
+so expect it daily at the open; report it, flag it only if it persists past the first ticks or hits a liquid name. A
+mark-only pass's fallbacks are on the Monitor log line as "mark-only pass: N" and are not a finding) or `kill_rule: TRIPPED …` segment (the ENTRIES
    SKIPPED / ENTRIES DROPPED / EXIT DEFERRED pages, #558, and the "Kill rule tripped" page, #561) is a FINDING; quote it
    with its tail if any (`paged <date>`, `paged <date> earlier`, `(re-sent run #N's page); paged <date>`, `(run #N's
    trip; the drawdown latch paged it); paged <date>`, `page NOT delivered <date>`; a `market_read: FAILED after the
