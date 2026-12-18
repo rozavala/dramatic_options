@@ -555,3 +555,13 @@ def test_run_once_reads_the_configured_age_bound_and_notes_no_mark_only_fallback
     assert "exit_feed_fallback" not in (note or "")
     assert json.loads(conn.execute("SELECT data_feed FROM runs ORDER BY id DESC LIMIT 1").fetchone()[0])[
         "option_exit_max_age_s"] == 45.0
+
+
+def test_a_failing_exit_read_is_kept_for_the_pass_not_repeated_per_position(convexity_db):
+    # Two triggered rows on the same contract while OPRA times out: each position decides afresh (L3), but the failed
+    # read is kept for the pass, so the timeout is paid once, not once per position.
+    _open(convexity_db)
+    _open(convexity_db)
+    client, marks, exits = _providers({C: (0.06, 0.07)}, TIMEOUT)
+    res = _tick(convexity_db, marks, exits, broker=_FakeBroker())
+    assert client.pulls.count(OptionsFeed.OPRA) == 1 and res.exit_feed_fallback == 2
