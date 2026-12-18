@@ -24,11 +24,14 @@ The header's absence is itself a signal.
     `option_gate` only.
   - **Usable OPRA quote:** two-sided, not crossed, today's session, ≤ `monitor.exit_quote_max_age_s` (120 s, a
     plumbing bound). Else → that position's indicative quote for the pass (a vertical's legs together), WARNING +
-    `exit_feed_fallback=N` (Monitor line; run note when N > 0; a nightly-grade finding). Never blocks an exit.
+    `exit_feed_fallback=N` (Monitor line; run note when N > 0; a nightly-grade finding). Never blocks an exit. On a
+    mark-only pass the fallback is INFO and counted apart (`exit_feed_fallback_mark_only`, not a finding).
   - **Record:** each triggered exit writes `rationale.exit_quote` (feed used, both feeds' bid/ask/ts). Wide OPRA
     quotes: no threshold; sized from that record first (#585).
   - **OPRA is read** only for a triggered exit (incl. each tick of an orphaned row's re-triggering time-stop).
-  - **Stamp:** `runs.data_feed` gains `"option_exit": "opra"` (every run from the deploy); no `model_mix` key.
+  - **Stamp:** `runs.data_feed` gains `"option_exit": "opra"` and `"option_exit_max_age_s": 120.0` (every run from
+    the deploy; a change to the age bound is a dated edit, and it may move after the operator's quote-age
+    measurement); no `model_mix` key.
     Governing text: `PREREG_DATA_FEED_OPRA_SEQUENCING.md` §9 (supersession note in `PREREG_THEMATIC_CONVEXITY.md`).
 - **Operator word 2026-12-08 ("Yes", to CC's suggestions; Q1 of `records/2026-12-08_t4_conditions_evidence_read.md`,
   PR #572): T4 condition (2), option 2B, is read as counts for the real book.** The REAL book needs ≥ 5 resolved

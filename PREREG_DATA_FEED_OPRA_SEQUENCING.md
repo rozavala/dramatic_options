@@ -223,7 +223,9 @@ the record has them.
 finite, `bid ≥ 0`, `ask > 0`, `ask ≥ bid` (a real 0.00 bid with an ask is the market: unsellable, never a fallback), and
 its timestamp is on today's ET date and at most `monitor.exit_quote_max_age_s` old (120 s; nor more than 5 s ahead of
 the clock). **120 s is a plumbing bound on a data read, not a strategy number**: it only decides which feed is read, and
-it lives in config beside the other monitor tunables. A vertical's two legs are tested together and read ONE feed: if
+it lives in config beside the other monitor tunables (`monitor.exit_quote_max_age_s`, the one place to change it). It
+is stamped (`runs.data_feed.option_exit_max_age_s`), so **changing it is a dated, record-segmenting edit**; the value
+may move once the operator's measurement of quote ages on the held contracts is in. A vertical's two legs are tested together and read ONE feed: if
 either leg is unusable on OPRA, both are priced from indicative, never a mix.
 
 **Fail-soft, never silent (the §7 principle, kept).** An unusable OPRA quote (an entitlement lapse, a timeout or any
@@ -231,22 +233,31 @@ read error, an empty chain, no quote, 0/0, no ask, crossed, stale) falls back, f
 pass, to the indicative quote (bid and mid together). It is never orphaned, paged or sold off the unusable quote. Each
 fallback is a WARNING naming the contract(s), both feeds and the reason, and is counted: `exit_feed_fallback` on the
 Monitor log line and, when non-zero, in the run's note (a nightly-grade finding). A vertical close priced off the mark
-because its legs give no positive credit is counted and warned the same way. An OPRA lapse therefore never blinds risk
+because its legs give no positive credit is counted and warned the same way. **On a mark-only (closed-market) pass**
+the last OPRA quote is stale by construction; a fallback there sells nothing, so it is logged at INFO and counted
+apart (`exit_feed_fallback_mark_only`, on the Monitor line only, not in the run note and not a grade finding), keeping
+the WARNING and the run note the signal of a real lapse in session. A read error's text is cut to 300 characters
+before it is stored or logged. An OPRA lapse therefore never blinds risk
 monitoring and never stops an exit; unlike the gate, an exit is never vetoed for a feed. The OPRA provider keeps the
 monitor's chain-pull breaker (`mark_failure_budget`), so an outage costs at most that many timeouts a pass.
 
 **The record of every exit evaluation.** Each triggered real exit (sold, orphaned, deferred, or a profit-take refused)
-writes `rationale.exit_quote` (the trigger, the exit feed used, and both feeds' bid, ask and timestamp per leg; the
-latest evaluation, so a closed row keeps the one that priced its sale) and an `EXIT QUOTES` log line. The sell, orphan
+writes `rationale.exit_quote` (the trigger, the exit feed used, and per leg both feeds' bid, ask and timestamp, the
+exit quote's age, and why it was unusable; the latest evaluation, so a closed row keeps the one that priced its sale;
+an evaluation that never read the exit feed records it as "not read" and pulls nothing) and an `EXIT QUOTES` log line. The sell, orphan
 and vertical-close log lines name the feed. Wide OPRA quotes (e.g. 0.05/3.00 against a 1.00 mark) are not given a
 threshold here: the record from 01-04 sizes them first (deferral, #585).
 
-**When OPRA is read.** Only for a position whose exit triggered this tick: a profit-take or a time-stop, which includes
+**Residual (accepted, tracked in #585).** A pre-open OPRA quote (e.g. 09:29:30) read at the 09:30:03 tick passes the
+freshness rule; the exposure equals main's on the indicative feed.
+
+**When OPRA is read.** Only for a position whose exit triggered this tick and whose decision reads the exit feed (a
+profit-take refused on the mark feed's bid, and a DRY_RUN time-stop, read none): a profit-take or a time-stop, which includes
 every open-market tick of an orphaned row (its time-stop re-triggers until expiry). A `closing` row is reconciled
 against its order, which reads no quote. An ordinary tick pulls no OPRA chain.
 
 **Stamp and boundary.** Record-segmenting (a data-provenance change to the real book's exits): `runs.data_feed` gains
-`"option_exit": "opra"` on every run from the deploy. Merged and deployed DEV on the 2027-01-02/03 weekend on the
+`"option_exit": "opra"` and `"option_exit_max_age_s": 120.0` on every run from the deploy. Merged and deployed DEV on the 2027-01-02/03 weekend on the
 operator's "merge" (boundary B), so it is **effective from the first L2 tick after that deploy (Mon 2027-01-04 09:00 ET)**:
 the morning's L2 exits read OPRA before the 01-04 council L1. Nothing in the code is date-gated; merging is the switch.
 `records/segment_register.md` stages the row. No `model_mix` key and no `frame_version` move. To revert, set

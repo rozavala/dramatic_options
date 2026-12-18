@@ -227,5 +227,15 @@ def data_feed_stamp(config: dict[str, Any]) -> str:
 
     Lets the forward record segment by data regime — the gate's RV/option inputs and the discovery
     funnel all hang off these (companion to ``frame_version`` / ``model_mix``). Comment keys dropped so
-    a docs-only edit doesn't churn the stamp."""
-    return json.dumps(_drop_comments(config.get("data_feed", {})), sort_keys=True, default=str)
+    a docs-only edit doesn't churn the stamp.
+
+    #584 N2: when exits read their own feed (``option_exit`` set and not the mark feed), the exit feed's freshness
+    bound ``monitor.exit_quote_max_age_s`` decides which feed prices a real exit, so it is stamped beside it as
+    ``option_exit_max_age_s``."""
+    from feeds import DEFAULT_EXIT_QUOTE_MAX_AGE_S
+
+    df = _drop_comments(config.get("data_feed", {}))
+    if isinstance(df, dict) and df.get("option_exit") not in (None, df.get("option_monitor")):
+        df["option_exit_max_age_s"] = float((config.get("monitor", {}) or {}).get(
+            "exit_quote_max_age_s", DEFAULT_EXIT_QUOTE_MAX_AGE_S))
+    return json.dumps(df, sort_keys=True, default=str)

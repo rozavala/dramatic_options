@@ -132,6 +132,7 @@ class MonitorResult:
     pt_unsellable_bid: int = 0   # #537: a profit-take triggered with its bid under min_close_bid, not acted on (open)
     read_errors: int = 0      # #565: a triggered real exit whose quote read raised or was non-numeric: open, paged
     exit_feed_fallback: int = 0   # #583: exit quotes read from the mark feed because the exit feed's was unusable
+    exit_feed_fallback_mark_only: int = 0   # #584 N1: the same on a mark-only pass (stale by construction; not a finding)
     unmarked: int = 0
     realized_pnl: float = 0.0
     notes: list[str] = field(default_factory=list)
@@ -216,7 +217,10 @@ def monitor_positions(
     used, both feeds' bid/ask/timestamp) in ``rationale.exit_quote`` and the log.
     """
     exit_qp = quote_provider if exit_quote_provider is None else exit_quote_provider
+    if hasattr(exit_qp, "mark_only_pass"):
+        exit_qp.mark_only_pass = bool(mark_only)   # #584 N1: closed-market quotes are stale by construction
     fallbacks_before = int(getattr(exit_qp, "fallbacks", 0) or 0)
+    fallbacks_mo_before = int(getattr(exit_qp, "fallbacks_mark_only", 0) or 0)
     exits = config.get("convexity_exits", {})
     profit_mult = float(exits.get("profit_take_multiple", 4.0))
     time_stop_dte = int(exits.get("time_stop_dte", 21))
@@ -265,8 +269,9 @@ def monitor_positions(
             log.info("EXPIRED #%d %s @ intrinsic %.2f → P&L $%.0f", pid, pos["contract_symbol"], intrinsic, pnl)
             continue
 
-        if verticals.is_vertical(pos) and callable(getattr(exit_qp, "group", None)):
-            exit_qp.group([pos["contract_symbol"], pos["short_contract_symbol"]])   # one feed for both legs (#583)
+        if callable(getattr(exit_qp, "group", None)):   # one exit-feed decision per position, both legs (#583, L3)
+            exit_qp.group([pos["contract_symbol"]]
+                          + ([pos["short_contract_symbol"]] if verticals.is_vertical(pos) else []))
 
         # 2. Mark to current mid (a vertical: long mid − short mid), rejected above its no-arbitrage bound (#533).
         try:
@@ -325,6 +330,7 @@ def monitor_positions(
                 _record_exit_quotes(conn, pos, exit_qp, trigger=reason, as_of=as_of_iso)
 
     res.exit_feed_fallback += int(getattr(exit_qp, "fallbacks", 0) or 0) - fallbacks_before
+    res.exit_feed_fallback_mark_only = int(getattr(exit_qp, "fallbacks_mark_only", 0) or 0) - fallbacks_mo_before
     return res
 
 
@@ -354,7 +360,7 @@ def _record_exit_quotes(conn, pos, exit_qp, *, trigger: str, as_of: str) -> None
         log.info("EXIT QUOTES #%s %s (%s): feed %s · %s", pos["id"], pos["contract_symbol"], trigger,
                  note.get("feed"), json.dumps(note.get("legs"), default=str, sort_keys=True))
     except Exception as e:  # noqa: BLE001 — a record of the evaluation, never a reason to change or stop an exit
-        log.warning("exit quote record failed #%s %s: %s", pos["id"], pos["contract_symbol"], e)
+        log.warning("exit quote record failed #%s %s: %s", pos["id"], pos["contract_symbol"], str(e)[:300])
 
 
 def _defer(res, pos, reason: str, *, sellable: bool = True) -> None:

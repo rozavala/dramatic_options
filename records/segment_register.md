@@ -123,7 +123,8 @@ The row moves into the table above, with its run id, once the first run carrying
 (operator word 2026-12-17, option A) and `PREREG_DATA_FEED_OPRA_SEQUENCING.md` §9; draft PR #584 (branch
 `fix/583-exit-feed-opra`), to merge on the 2027-01-02/03 weekend. #576's `frame_version` move lands at the same
 boundary (its own staged section).
-- `data_feed`: + `"option_exit": "opra"`. The real book's exit decisions and sell prices read OPRA (a profit-take needs
+- `data_feed`: + `"option_exit": "opra"`, `"option_exit_max_age_s": 120.0` (the exit quote's freshness bound,
+  `monitor.exit_quote_max_age_s`; a change to it is its own `data_feed` move). The real book's exit decisions and sell prices read OPRA (a profit-take needs
   the indicative bid too, #537 kept), falling back per position to indicative (counted `exit_feed_fallback`); marks,
   triggers and the null books unchanged. It segments the real book's exits (which prices a close, and whether a cheap
   contract is sellable). **Effective from the first L2 tick after the deploy (Mon 01-04 09:00 ET)**: `data_feed` is

@@ -628,7 +628,8 @@ def _monitor(ctx, quotes, *, dry_run: bool, mark_only: bool, exits=None):
         f"marked={res.marked} closed={res.closed} closing={res.closing} profit_taken={res.profit_taken} "
         f"time_stopped={res.time_stopped} expired={res.expired} deferred={res.deferred} orphaned={res.orphaned} "
         f"pt_unsellable_bid={res.pt_unsellable_bid} read_errors={res.read_errors} "
-        f"exit_feed_fallback={res.exit_feed_fallback} unmarked={res.unmarked} realized=${res.realized_pnl:,.2f}")
+        f"exit_feed_fallback={res.exit_feed_fallback} exit_feed_fallback_mark_only={res.exit_feed_fallback_mark_only} "
+        f"unmarked={res.unmarked} realized=${res.realized_pnl:,.2f}")
     return res
 
 

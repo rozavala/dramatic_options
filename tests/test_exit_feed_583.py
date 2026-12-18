@@ -413,3 +413,145 @@ def test_a_quote_from_an_earlier_session_is_stale_whatever_the_age_bound():
     exits = FallbackQuoteProvider(AlpacaQuoteProvider(client, option_feed=OptionsFeed.OPRA), marks,
                                   now=CLOCK.now, max_age_s=86400)
     assert (exits.option_bid(C), exits.feed_of(C), exits.fallbacks) == (0.06, "indicative", 1)
+
+
+# ── round 2 (#584 review N1/N2, L1–L4) ─────────────────────────────────────────────────────────────────────────────
+
+def test_a_mark_only_pass_counts_its_stale_fallbacks_apart_without_a_warning(convexity_db, caplog):
+    # N1: on a closed-market pass the last OPRA quote is stale by construction (here 30 min old). The deferred
+    # time-stop still gets its sellable count, but the fallback is INFO and counted apart, not the in-session signal.
+    _open(convexity_db)
+    _, marks, exits = _providers({C: (0.06, 0.07)}, {C: (0.06, 0.07, NOW - timedelta(minutes=30))})
+    with caplog.at_level(logging.INFO):
+        res = _tick(convexity_db, marks, exits, broker=_FakeBroker(), mark_only=True)
+    assert (res.deferred, res.exit_feed_fallback, res.exit_feed_fallback_mark_only) == (1, 0, 1)
+    feed_logs = [r for r in caplog.records if "exit feed:" in r.getMessage()]
+    assert [r.levelno for r in feed_logs] == [logging.INFO] and "mark-only pass" in feed_logs[0].getMessage()
+
+
+def test_the_same_provider_warns_again_once_the_pass_is_in_session(convexity_db):
+    _open(convexity_db)
+    _, marks, exits = _providers({C: (0.06, 0.07)}, LAPSE)
+    _tick(convexity_db, marks, exits, broker=_FakeBroker(), mark_only=True)
+    res = _tick(convexity_db, marks, exits, broker=_FakeBroker())
+    assert (res.exit_feed_fallback, res.exit_feed_fallback_mark_only) == (1, 0)
+
+
+def test_the_age_bound_is_in_the_data_feed_stamp_only_when_exits_read_their_own_feed():
+    cfg = json.loads((REPO / "config.json").read_text())
+    assert json.loads(config_loader.data_feed_stamp(cfg))["option_exit_max_age_s"] == 120.0
+    moved = {**cfg, "monitor": {**cfg["monitor"], "exit_quote_max_age_s": 90}}
+    assert json.loads(config_loader.data_feed_stamp(moved))["option_exit_max_age_s"] == 90.0
+    same = {**cfg, "data_feed": {**cfg["data_feed"], "option_exit": "indicative"}}
+    assert "option_exit_max_age_s" not in json.loads(config_loader.data_feed_stamp(same))
+    pre = {"data_feed": {"option_monitor": "indicative", "option_gate": "opra"}}   # a pre-#583 block: unchanged
+    assert config_loader.data_feed_stamp(pre) == '{"option_gate": "opra", "option_monitor": "indicative"}'
+
+
+def test_a_stale_quote_records_its_age_in_the_warning_and_the_exit_record(convexity_db, caplog):
+    pid = _open(convexity_db)
+    _, marks, exits = _providers({C: (0.06, 0.07)}, {C: (0.06, 0.07, STALE)})
+    with caplog.at_level(logging.WARNING):
+        _tick(convexity_db, marks, exits, broker=_FakeBroker())
+    assert any("stale age=121s" in r.getMessage() for r in caplog.records if r.levelno == logging.WARNING)
+    leg = _exit_quote(convexity_db, pid)["legs"][C]
+    assert leg["age_s"] == 121.0 and leg["unusable"].startswith("stale age=121s")
+
+
+def test_a_200kb_error_body_is_cut_before_it_is_stored_or_logged(convexity_db, caplog):
+    huge = APIError('{"message":"' + "x" * 200_000 + '"}')
+    pid = _open(convexity_db)
+    _, marks, exits = _providers({C: (0.06, 0.07)}, huge)
+    with caplog.at_level(logging.INFO):
+        _tick(convexity_db, marks, exits, broker=_FakeBroker())
+    leg = _exit_quote(convexity_db, pid)["legs"][C]
+    assert len(leg["opra"]) < 400 and len(leg["unusable"]) < 400 and leg["opra"].endswith("chars]")
+    assert max(len(r.getMessage()) for r in caplog.records) < 2000
+
+
+def test_a_profit_take_vetoed_on_the_mark_feed_never_pulls_the_exit_feed(convexity_db):
+    # L2: the junk indicative quote is refused on the mark feed's bid; nothing read OPRA, so nothing pulls or counts it.
+    pid = _open(convexity_db, entry_pc=30.0)
+    client, marks, exits = _providers({C: (0.0, 10.0)}, LAPSE)
+    res = _tick(convexity_db, marks, exits, broker=_FakeBroker(), config=PT_CFG)
+    assert res.pt_unsellable_bid == 1 and res.exit_feed_fallback == 0
+    assert OptionsFeed.OPRA not in client.pulls
+    note = _exit_quote(convexity_db, pid)
+    assert note["feed"] is None and note["legs"][C]["opra"] == "not read"
+    assert note["legs"][C]["indicative"]["bid"] == 0.0
+
+
+def test_a_dry_run_time_stop_never_pulls_the_exit_feed(convexity_db):
+    pid = _open(convexity_db)
+    client, marks, exits = _providers({C: D1_INDICATIVE}, LAPSE)
+    res = _tick(convexity_db, marks, exits, dry_run=True)
+    assert res.closed == 1 and res.exit_feed_fallback == 0 and OptionsFeed.OPRA not in client.pulls
+    assert _exit_quote(convexity_db, pid)["feed"] is None
+
+
+def test_a_vertical_re_decides_a_contract_a_single_leg_row_decided_earlier(convexity_db):
+    # L3: row 1, a single leg on C, reads C on OPRA (usable) and sells there. Row 2, a vertical +C/−SHORT whose short
+    # leg is crossed on OPRA, must price BOTH legs from indicative, not reuse row 1's OPRA decision for C.
+    _open(convexity_db)
+    _open(convexity_db, short=SHORT)
+    _, marks, exits = _providers({C: (0.20, 0.24), SHORT: (0.02, 0.04)}, {C: (0.30, 0.34), SHORT: (0.09, 0.05)})
+    broker = _SpreadBroker()
+    res = _tick(convexity_db, marks, exits, broker=broker)
+    assert [s["limit"] for s in broker.sells] == [0.30]                 # row 1 on OPRA
+    assert [s["limit_price"] for s in broker.spreads] == [0.16]          # row 2: indicative 0.20 − 0.04
+    assert res.exit_feed_fallback == 1
+
+
+def test_a_fallback_counts_once_per_position_not_per_leg(convexity_db):
+    _open(convexity_db, short=SHORT)
+    _, marks, exits = _providers({C: (0.20, 0.24), SHORT: (0.02, 0.04)}, LAPSE)
+    res = _tick(convexity_db, marks, exits, broker=_SpreadBroker())
+    assert res.exit_feed_fallback == 1 and exits.fallbacks == 1
+
+
+def test_the_exit_record_never_raises_into_the_exit(convexity_db, caplog):
+    class _Raising(FallbackQuoteProvider):
+        def snapshot(self, contracts):
+            raise RuntimeError("record broke " + "y" * 5000)
+
+    pid = _open(convexity_db)
+    client = _TwoFeedClient({C: D1_INDICATIVE}, {C: D1_OPRA})
+    marks = AlpacaQuoteProvider(client, option_feed=OptionsFeed.INDICATIVE)
+    exits = _Raising(AlpacaQuoteProvider(client, option_feed=OptionsFeed.OPRA), marks, now=CLOCK.now)
+    broker = _FakeBroker()
+    with caplog.at_level(logging.WARNING):
+        res = _tick(convexity_db, marks, exits, broker=broker)
+    assert [s["limit"] for s in broker.sells] == [0.06] and res.closing == 1
+    msgs = [r.getMessage() for r in caplog.records if "exit quote record failed" in r.getMessage()]
+    assert len(msgs) == 1 and len(msgs[0]) < 500
+    assert "exit_quote" not in (_row(convexity_db, pid, "rationale")["rationale"] or "")
+
+
+def test_snapshot_never_raises():
+    class _Boom:
+        def option_quote(self, c):
+            raise RuntimeError("indicative down")
+
+    _, _, exits = _providers({C: D1_INDICATIVE}, {C: D1_OPRA})
+    exits._fallback = _Boom()
+    assert exits.snapshot([C])["legs"][C]["indicative"] == "read failed: indicative down"
+    assert "error" in exits.snapshot([])
+
+
+def test_run_once_reads_the_configured_age_bound_and_notes_no_mark_only_fallbacks(live, monkeypatch):  # noqa: F811
+    seen: dict = {}
+    _spy_books(monkeypatch, seen, fallbacks=0)
+
+    def monitor(**kw):
+        seen["monitor"] = kw
+        return MonitorResult(exit_feed_fallback=0, exit_feed_fallback_mark_only=3)
+
+    monkeypatch.setattr(orchestrator, "monitor_positions", monitor)
+    live.cfg["monitor"] = {"exit_quote_max_age_s": 45}
+    live.run([True], monitor_only=True)
+    assert seen["monitor"]["exit_quote_provider"]._max_age == 45
+    conn = state.connect(live.path)
+    note = conn.execute("SELECT note FROM runs ORDER BY id DESC LIMIT 1").fetchone()["note"]
+    assert "exit_feed_fallback" not in (note or "")
+    assert json.loads(conn.execute("SELECT data_feed FROM runs ORDER BY id DESC LIMIT 1").fetchone()[0])[
+        "option_exit_max_age_s"] == 45.0

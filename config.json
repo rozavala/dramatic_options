@@ -7,7 +7,7 @@
     "shared_account_reserve_usd": 5250
   },
   "monitor": {
-    "_comment": "L2 monitor plumbing (not strategy numbers). exit_quote_max_age_s (#583): an OPRA exit quote older than this (or not from today's ET session) is not usable for an exit and falls back, counted, to the indicative quote. A freshness bound on a data read, not a threshold of the frozen frame; mark_failure_budget, when set here, is the chain-pull breaker (default 3).",
+    "_comment": "L2 monitor plumbing (not strategy numbers). exit_quote_max_age_s (#583): an OPRA exit quote older than this (or not from today's ET session) is not usable for an exit and falls back, counted, to the indicative quote. A freshness bound on a data read, not a threshold of the frozen frame; stamped as runs.data_feed.option_exit_max_age_s, so a change is a dated edit (PREREG_DATA_FEED_OPRA_SEQUENCING §9); this value is the one place to change it; mark_failure_budget, when set here, is the chain-pull breaker (default 3).",
     "exit_quote_max_age_s": 120
   },
   "data_feed": {

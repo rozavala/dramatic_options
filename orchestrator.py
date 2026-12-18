@@ -1291,13 +1291,14 @@ def run_once(cli_live: bool = False, demo: bool = False, monitor_only: bool = Fa
         )
         log.info(
             "Monitor: marked=%d closed=%d (expiry=%d profit=%d time=%d) deferred=%d orphaned=%d pt_unsellable_bid=%d "
-            "read_errors=%d exit_feed_fallback=%d unmarked=%d realized=$%.0f",
+            "read_errors=%d exit_feed_fallback=%d (mark-only pass: %d) unmarked=%d realized=$%.0f",
             mres.marked, mres.closed, mres.expired, mres.profit_taken, mres.time_stopped,
             mres.deferred, mres.orphaned, mres.pt_unsellable_bid, mres.read_errors, mres.exit_feed_fallback,
-            mres.unmarked, mres.realized_pnl,
+            mres.exit_feed_fallback_mark_only, mres.unmarked, mres.realized_pnl,
         )
         if mres.exit_feed_fallback:
             # #583: durable beside the per-position WARNING (journald rotates; the runs row doesn't). Never raises.
+            # Open-market fallbacks only: a mark-only pass's (stale by construction, #584 N1) are on the log line.
             try:
                 append_run_note(conn, run_id, f"exit_feed_fallback={mres.exit_feed_fallback} (exit quotes read from "
                                               f"{config['data_feed']['option_monitor']}, not "
