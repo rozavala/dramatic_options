@@ -237,8 +237,11 @@ class FallbackQuoteProvider:
 
     **Usable** (each contract, from ``primary.option_quote`` = ``(bid, ask, ts)``): the read does not raise; bid and
     ask are finite numbers with ``bid ≥ 0``, ``ask > 0`` and ``ask ≥ bid`` (two-sided, not crossed: a real 0.00 bid is
-    the market and stays, unsellable); and the quote is fresh: ``ts`` on today's ET date and no older than
-    ``max_age_s`` (nor more than 5 s ahead of ``now()``). A 0/0, a missing ask, a crossed or stale quote is not usable.
+    the market and stays, unsellable); and the quote is from today's session: ``ts`` on today's ET date (nor more than
+    5 s ahead of ``now()``) and, only when ``max_age_s`` is a number, no older than it. ``max_age_s=None`` (the
+    shipped default) sets no intra-session bound: a thin contract's NBBO can stand unchanged for hours and that
+    standing quote is the market (the 2026-12-18 quote-age measurement). A 0/0, a missing ask, a crossed quote or one
+    from an earlier session is not usable.
 
     The feed is decided once per **position**: the monitor calls :meth:`group` with the position's legs (one, or a
     vertical's two) before evaluating it, which clears any earlier decision on those contracts (another row on the same
@@ -249,10 +252,11 @@ class FallbackQuoteProvider:
     ``fallbacks`` stay the signal of a real lapse in session. A primary read result is kept for the pass, so a failing
     chain is not re-pulled per position. A ``fallback`` read error propagates unchanged (each exit path handles one)."""
 
-    def __init__(self, primary, fallback, *, now, max_age_s: float = DEFAULT_EXIT_QUOTE_MAX_AGE_S,
+    def __init__(self, primary, fallback, *, now, max_age_s: float | None = DEFAULT_EXIT_QUOTE_MAX_AGE_S,
                  primary_name: str = "opra", fallback_name: str = "indicative") -> None:
         self._primary, self._fallback = primary, fallback
-        self._now, self._max_age = now, float(max_age_s)
+        self._now = now
+        self._max_age = None if max_age_s is None else float(max_age_s)
         self.primary_name, self.fallback_name = primary_name, fallback_name
         self._groups: dict[str, tuple[str, ...]] = {}
         self._chosen: dict[str, object] = {}
@@ -307,8 +311,10 @@ class FallbackQuoteProvider:
         ts_aware = ts if ts.tzinfo is not None else ts.replace(tzinfo=UTC)
         age = (now - ts_aware).total_seconds()
         self._age[contract_symbol] = age
-        if et_date(ts_aware) != et_date(now) or age > self._max_age or age < -5.0:
-            return f"stale age={age:.0f}s (quote at {ts_aware.isoformat()}; max {self._max_age:g}s, today's session)"
+        too_old = self._max_age is not None and age > self._max_age
+        if et_date(ts_aware) != et_date(now) or too_old or age < -5.0:
+            bound = "today's session" if self._max_age is None else f"max {self._max_age:g}s, today's session"
+            return f"stale age={age:.0f}s (quote at {ts_aware.isoformat()}; {bound})"
         return None
 
     def _source(self, contract_symbol: str):
@@ -377,7 +383,7 @@ def _quote_json(q):
 
 
 def build_exit_quote_provider(data_feed: dict, marks, make_exit_provider, *, now,
-                              max_age_s: float = DEFAULT_EXIT_QUOTE_MAX_AGE_S):
+                              max_age_s: float | None = DEFAULT_EXIT_QUOTE_MAX_AGE_S):
     """The quote provider the real book's exits read (#583), one per monitor pass. ``marks`` is the pass's
     ``option_monitor`` provider; ``make_exit_provider()`` builds the ``option_exit`` feed's provider and is called only
     when that feed differs from the mark feed. ``now`` is the clock's ``now`` (the freshness test). The L2 tick

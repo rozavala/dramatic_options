@@ -231,11 +231,12 @@ def data_feed_stamp(config: dict[str, Any]) -> str:
 
     #584 N2: when exits read their own feed (``option_exit`` set and not the mark feed), the exit feed's freshness
     bound ``monitor.exit_quote_max_age_s`` decides which feed prices a real exit, so it is stamped beside it as
-    ``option_exit_max_age_s``."""
+    ``option_exit_max_age_s``: JSON ``null`` when there is no intra-session bound (the shipped default; the quote must
+    still be on today's session), else the bound in seconds as a float."""
     from feeds import DEFAULT_EXIT_QUOTE_MAX_AGE_S
 
     df = _drop_comments(config.get("data_feed", {}))
     if isinstance(df, dict) and df.get("option_exit") not in (None, df.get("option_monitor")):
-        df["option_exit_max_age_s"] = float((config.get("monitor", {}) or {}).get(
-            "exit_quote_max_age_s", DEFAULT_EXIT_QUOTE_MAX_AGE_S))
+        bound = (config.get("monitor", {}) or {}).get("exit_quote_max_age_s", DEFAULT_EXIT_QUOTE_MAX_AGE_S)
+        df["option_exit_max_age_s"] = None if bound is None else float(bound)
     return json.dumps(df, sort_keys=True, default=str)

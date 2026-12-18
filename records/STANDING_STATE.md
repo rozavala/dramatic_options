@@ -22,16 +22,22 @@ The header's absence is itself a signal.
     leg, the profit-take/time-stop triggers, the DRY_RUN in-DB close at mark, the null books (shadow, 3A, 3B, still on
     indicative throughout), the gate, every frozen number; `frame_version` does not move. `OPRA_REVERTED` moves
     `option_gate` only.
-  - **Usable OPRA quote:** two-sided, not crossed, today's session, ≤ `monitor.exit_quote_max_age_s` (120 s, a
-    plumbing bound). Else → that position's indicative quote for the pass (a vertical's legs together), WARNING +
+  - **Usable OPRA quote:** two-sided, not crossed, stamped on today's ET session date. **No intra-session age bound**
+    (`monitor.exit_quote_max_age_s: null`; §9 amendment 2026-12-18 on PR #584, from the quote-age measurement
+    `~/drill-2026-12/quote_age.csv`, Fri 12-18, 39 reads 09:33–15:54 ET over the six held contracts plus the drill's
+    SOFI, 0 read errors: 22% of OPRA reads were > 120 s old, TITN270617C00030000 49% and PL270115C00040000 100%, and
+    the indicative quote carried the same timestamp, so age means "the NBBO has not changed", not "the feed is
+    unhealthy"; a 120 s bound would have defeated option A on the thin contracts). Residuals: a same-session quote
+    hours old is accepted (PL's 0.00 bid standing 2.4 h is the market, correctly unsellable); a frozen-feed outage is
+    not detectable by age while both feeds share timestamps (#585). Else → that position's indicative quote for the pass (a vertical's legs together), WARNING +
     `exit_feed_fallback=N` (Monitor line; run note when N > 0; a nightly-grade finding). Never blocks an exit. On a
     mark-only pass the fallback is INFO and counted apart (`exit_feed_fallback_mark_only`, not a finding).
-  - **Record:** each triggered exit writes `rationale.exit_quote` (feed used, both feeds' bid/ask/ts). Wide OPRA
+  - **Record:** each triggered exit writes `rationale.exit_quote` (feed used, both feeds' bid/ask/ts, the exit quote's
+    `age_s`). Wide OPRA
     quotes: no threshold; sized from that record first (#585).
   - **OPRA is read** only for a triggered exit (incl. each tick of an orphaned row's re-triggering time-stop).
-  - **Stamp:** `runs.data_feed` gains `"option_exit": "opra"` and `"option_exit_max_age_s": 120.0` (every run from
-    the deploy; a change to the age bound is a dated edit, and it may move after the operator's quote-age
-    measurement); no `model_mix` key.
+  - **Stamp:** `runs.data_feed` gains `"option_exit": "opra"` and `"option_exit_max_age_s": null` (every run from
+    the deploy; setting a bound is a dated edit, its own stamp move); no `model_mix` key.
     Governing text: `PREREG_DATA_FEED_OPRA_SEQUENCING.md` §9 (supersession note in `PREREG_THEMATIC_CONVEXITY.md`).
 - **Operator word 2026-12-08 ("Yes", to CC's suggestions; Q1 of `records/2026-12-08_t4_conditions_evidence_read.md`,
   PR #572): T4 condition (2), option 2B, is read as counts for the real book.** The REAL book needs ≥ 5 resolved

@@ -596,6 +596,9 @@ def test_the_real_alpaca_market_builds_the_l2_exit_feed(monkeypatch):
     assert isinstance(ex, FallbackQuoteProvider) and ex._fallback is marks
     assert (ex._primary._option_feed, marks._option_feed) == (OptionsFeed.OPRA, OptionsFeed.INDICATIVE)
     assert ex._max_age == 30
+    shipped = drill.AlpacaMarket(copy.deepcopy(BASE_CONFIG), "k", "s")   # null: same-session only, as the L2 tick
+    assert BASE_CONFIG["monitor"]["exit_quote_max_age_s"] is None
+    assert shipped.exit_quotes(shipped.quotes())._max_age is None
 
 
 def test_time_stop_sells_and_closes(env):

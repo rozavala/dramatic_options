@@ -399,7 +399,7 @@ class AlpacaMarket:
         from clock import LiveClock
         from convexity_data import AlpacaChainProvider
         from data.alpaca_client import AlpacaClient, alpaca_timeout
-        from feeds import to_equity_feed, to_option_feed
+        from feeds import DEFAULT_EXIT_QUOTE_MAX_AGE_S, to_equity_feed, to_option_feed
 
         df = config.get("data_feed", {})
         self._client = AlpacaClient(api_key, secret_key, paper=True, timeout=alpaca_timeout(config))
@@ -407,7 +407,8 @@ class AlpacaMarket:
                                              option_feed=to_option_feed(df.get("option_gate", "indicative")))
         self._monitor_feed = to_option_feed(df.get("option_monitor", "indicative"))
         self._data_feed = df
-        self._max_age = config.get("monitor", {}).get("exit_quote_max_age_s")
+        mx = config.get("monitor", {}).get("exit_quote_max_age_s", DEFAULT_EXIT_QUOTE_MAX_AGE_S)
+        self._max_age = None if mx is None else float(mx)   # None: same-session only, as the L2 tick
         self.clock = LiveClock(self._client)
 
     def quotes(self):
@@ -417,11 +418,7 @@ class AlpacaMarket:
     def exit_quotes(self, marks):
         """#583: the exit quotes the L2 tick reads, built by the same ``build_exit_quote_provider`` (the
         ``data_feed.option_exit`` feed, falling back per contract to ``marks``)."""
-        from convexity_data import (
-            DEFAULT_EXIT_QUOTE_MAX_AGE_S,
-            AlpacaQuoteProvider,
-            build_exit_quote_provider,
-        )
+        from convexity_data import AlpacaQuoteProvider, build_exit_quote_provider
         from feeds import to_option_feed
 
         mark_feed = self._data_feed.get("option_monitor", "indicative")
@@ -430,7 +427,7 @@ class AlpacaMarket:
             lambda: AlpacaQuoteProvider(
                 self._client, option_feed=to_option_feed(self._data_feed.get("option_exit", mark_feed))),
             now=self.clock.now,
-            max_age_s=DEFAULT_EXIT_QUOTE_MAX_AGE_S if self._max_age is None else float(self._max_age))
+            max_age_s=self._max_age)
 
     def underlying_price(self, symbol: str) -> float | None:
         return self._provider.underlying_price(symbol)

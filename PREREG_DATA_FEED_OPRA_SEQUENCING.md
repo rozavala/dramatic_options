@@ -219,14 +219,34 @@ was a modelled quote, not the market. At the 12-17 close the six real positions'
 The exit decides a real sale, so it reads the tradable market; the marks are a monitoring series, so they stay where
 the record has them.
 
-**A usable OPRA quote.** OPRA is used for an exit only when its latest quote is two-sided and current: bid and ask are
-finite, `bid ≥ 0`, `ask > 0`, `ask ≥ bid` (a real 0.00 bid with an ask is the market: unsellable, never a fallback), and
-its timestamp is on today's ET date and at most `monitor.exit_quote_max_age_s` old (120 s; nor more than 5 s ahead of
-the clock). **120 s is a plumbing bound on a data read, not a strategy number**: it only decides which feed is read, and
-it lives in config beside the other monitor tunables (`monitor.exit_quote_max_age_s`, the one place to change it). It
-is stamped (`runs.data_feed.option_exit_max_age_s`), so **changing it is a dated, record-segmenting edit**; the value
-may move once the operator's measurement of quote ages on the held contracts is in. A vertical's two legs are tested together and read ONE feed: if
-either leg is unusable on OPRA, both are priced from indicative, never a mix.
+**A usable OPRA quote.** OPRA is used for an exit only when its latest quote is two-sided and from today's session:
+bid and ask are finite, `bid ≥ 0`, `ask > 0`, `ask ≥ bid` (a real 0.00 bid with an ask is the market: unsellable, never
+a fallback), and its timestamp is on today's ET date (nor more than 5 s ahead of the clock). **There is no
+intra-session age bound** (`monitor.exit_quote_max_age_s: null`, the one place to change it; a positive number would
+also reject a quote older than that many seconds). The bound is a plumbing setting on a data read, not a strategy
+number: it only decides which feed is read. It is stamped (`runs.data_feed.option_exit_max_age_s`, JSON `null`), so
+**changing it is a dated, record-segmenting edit**. Every exit record still carries the quote's `age_s`, so the
+record can size it. A vertical's two legs are tested together and read ONE feed: if either leg is unusable on OPRA,
+both are priced from indicative, never a mix.
+
+**Why same-session only (the measurement, Fri 2026-12-18).** The draft bound was 120 s. The operator's quote-age
+measurement (`~/drill-2026-12/quote_age.csv`: 39 reads every 10 min, 09:33–15:54 ET, the six held contracts plus the
+drill's SOFI; 0 read errors) gave OPRA quote ages, in seconds:
+
+| contract | median | p90 | max | share > 120 s |
+|---|---|---|---|---|
+| SOFI Dec-24 (drill) | 0 | 4 | 7 | 0% |
+| SMCI | 2 | 12 | 39 | 0% |
+| RDW | 3 | 13 | 41 | 0% |
+| UUUU | 5 | 65 | 92 | 0% |
+| FLNC | 6 | 24 | 140 | 3% |
+| TITN270617C00030000 | 104 | 653 | 845 | 49% |
+| PL270115C00040000 | 2784 | 6186 | 8587 | 100% |
+
+Overall 22% of OPRA reads were older than 120 s (15% > 300 s, 9% > 1800 s). The indicative quote carried the same
+timestamp as OPRA's (ages equal to the second), so a quote's age says "the NBBO has not changed", not "the feed is
+unhealthy". A 120 s bound would have sent TITN to the indicative fallback half the time and PL always: it defeats
+option A on exactly the thin contracts it is for.
 
 **Fail-soft, never silent (the §7 principle, kept).** An unusable OPRA quote (an entitlement lapse, a timeout or any
 read error, an empty chain, no quote, 0/0, no ask, crossed, stale) falls back, for that position and that monitor
@@ -248,8 +268,11 @@ an evaluation that never read the exit feed records it as "not read" and pulls n
 and vertical-close log lines name the feed. Wide OPRA quotes (e.g. 0.05/3.00 against a 1.00 mark) are not given a
 threshold here: the record from 01-04 sizes them first (deferral, #585).
 
-**Residual (accepted, tracked in #585).** A pre-open OPRA quote (e.g. 09:29:30) read at the 09:30:03 tick passes the
-freshness rule; the exposure equals main's on the indicative feed.
+**Residuals (accepted).** (1) A standing same-session quote hours old is accepted: that is the market (PL's 0.00 bid
+standing 2.4 h is correctly unsellable, not a stale read). (2) A frozen-feed outage, where OPRA stops updating but keeps
+serving its last quote, is not detectable by age while both feeds share timestamps; deferred to #585 with the table
+above. (3) A pre-open OPRA quote (e.g. 09:29:30) read at the 09:30:03 tick passes the same-session rule; the exposure
+equals main's on the indicative feed (#585).
 
 **When OPRA is read.** Only for a position whose exit triggered this tick and whose decision reads the exit feed (a
 profit-take refused on the mark feed's bid, and a DRY_RUN time-stop, read none): a profit-take or a time-stop, which includes
@@ -257,7 +280,7 @@ every open-market tick of an orphaned row (its time-stop re-triggers until expir
 against its order, which reads no quote. An ordinary tick pulls no OPRA chain.
 
 **Stamp and boundary.** Record-segmenting (a data-provenance change to the real book's exits): `runs.data_feed` gains
-`"option_exit": "opra"` and `"option_exit_max_age_s": 120.0` on every run from the deploy. Merged and deployed DEV on the 2027-01-02/03 weekend on the
+`"option_exit": "opra"` and `"option_exit_max_age_s": null` on every run from the deploy. Merged and deployed DEV on the 2027-01-02/03 weekend on the
 operator's "merge" (boundary B), so it is **effective from the first L2 tick after that deploy (Mon 2027-01-04 09:00 ET)**:
 the morning's L2 exits read OPRA before the 01-04 council L1. Nothing in the code is date-gated; merging is the switch.
 `records/segment_register.md` stages the row. No `model_mix` key and no `frame_version` move. To revert, set

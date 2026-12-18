@@ -25,10 +25,13 @@ entitlement path isn't exercised yet — the classifier ships now for PR3.
 from __future__ import annotations
 
 VALID_EQUITY = ("iex", "sip")
-# #583: the exit feed's freshness bound, config ``monitor.exit_quote_max_age_s`` (that config value is the one place to
-# change it; this is only the default when the key is absent). A plumbing bound on a data read, not a strategy number;
-# it is in the ``runs.data_feed`` stamp, so changing it is a dated, record-segmenting edit.
-DEFAULT_EXIT_QUOTE_MAX_AGE_S = 120.0
+# #583: the exit feed's intra-session age bound, config ``monitor.exit_quote_max_age_s`` (that config value is the one
+# place to change it; this is only the default when the key is absent). None = no intra-session bound: an exit quote
+# must still be two-sided, not crossed and stamped on today's ET session date (#584 measurement 2026-12-18: a thin
+# contract's OPRA NBBO can stand unchanged for hours, so an age bound only sent the thin names to the fallback). A
+# positive number still enforces one. A plumbing bound on a data read, not a strategy number; it is in the
+# ``runs.data_feed`` stamp, so changing it is a dated, record-segmenting edit.
+DEFAULT_EXIT_QUOTE_MAX_AGE_S: float | None = None
 VALID_OPTION = ("indicative", "opra")
 _ROLES: dict[str, tuple[str, ...]] = {
     "equity_bars": VALID_EQUITY,
