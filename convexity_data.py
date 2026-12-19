@@ -17,10 +17,13 @@ from __future__ import annotations
 
 import logging
 import math
-from datetime import date, datetime, timedelta
+from collections import Counter
+from datetime import UTC, date, datetime, timedelta
 from typing import Protocol
 
+from clock import et_date
 from convexity_gate import Contract
+from feeds import DEFAULT_EXIT_QUOTE_MAX_AGE_S
 from options_tradability import parse_osi
 
 log = logging.getLogger(__name__)
@@ -179,7 +182,7 @@ class AlpacaQuoteProvider:
                             self._consecutive_failures, underlying, e)
             raise
         self._consecutive_failures = 0
-        self._cache[underlying] = {q["symbol"]: (q.get("bid"), q.get("ask")) for q in quotes}
+        self._cache[underlying] = {q["symbol"]: (q.get("bid"), q.get("ask"), q.get("ts")) for q in quotes}
         return self._cache[underlying]
 
     def option_mid(self, contract_symbol: str) -> float | None:
@@ -190,7 +193,7 @@ class AlpacaQuoteProvider:
         ba = quotes.get(contract_symbol)
         if ba is None:
             return None
-        bid, ask = ba
+        bid, ask = ba[0], ba[1]
         if bid is None or ask is None or ask <= 0 or bid < 0 or ask < bid:
             return None
         return 0.5 * (bid + ask)
@@ -203,8 +206,217 @@ class AlpacaQuoteProvider:
         ba = self._underlying_quotes(info["root"]).get(contract_symbol)
         if ba is None:
             return None
-        bid, _ask = ba
+        bid = ba[0]
         return bid if (bid is not None and bid >= 0) else None
+
+    def option_quote(self, contract_symbol: str) -> tuple | None:
+        """The raw ``(bid, ask, ts)`` of the latest quote, unfiltered (#583: the exit feed's usability test and the
+        exit-evaluation record), or None when the chain has no row for it. Read errors propagate."""
+        info = parse_osi(contract_symbol)
+        if info is None:
+            return None
+        q = self._underlying_quotes(info["root"]).get(contract_symbol)
+        return None if q is None else (q[0], q[1], q[2] if len(q) > 2 else None)
+
+
+# #584: the kind of reason an exit quote was unusable, in the WARNING, the exit record and the run note. At the 09:30 ET
+# tick a thin contract's ``earlier_session`` usually means "no opening quote yet"; a feed lapse is ``read_failed``.
+# ``vertical_mark_credit`` is the monitor's (a vertical close priced off the mark, no positive leg credit).
+FALLBACK_KINDS = ("read_failed", "no_quote", "one_sided", "crossed", "no_timestamp", "earlier_session",
+                  "future_timestamp", "too_old", "vertical_mark_credit")
+
+_MAX_ERR = 300   # #584 review L1: a read error's text is cut here before it is stored or logged (an HTML 503 is ~3 KB)
+
+
+def _err(e: BaseException) -> str:
+    """``read failed: <error>``, at most ``_MAX_ERR`` characters of the error."""
+    t = str(e)
+    return "read failed: " + (t if len(t) <= _MAX_ERR else t[:_MAX_ERR] + f"… [{len(t)} chars]")
+
+
+class FallbackQuoteProvider:
+    """#583: the real book's EXIT quotes: ``primary`` (the ``data_feed.option_exit`` feed, OPRA), and for a position
+    whose primary quote is not usable, ``fallback`` (the ``option_monitor`` feed the marks read, indicative).
+
+    On the first exit drill (2026-12-17, D1) the indicative bid was 0.01 while OPRA showed 0.06/0.07 on the same
+    contract at the same second, so the monitor refused to sell a sellable contract. The exit's bid-floor test and the
+    sell limit now read the tradable market; marks do not change.
+
+    **Usable** (each contract, from ``primary.option_quote`` = ``(bid, ask, ts)``): the read does not raise; bid and
+    ask are finite numbers with ``bid ≥ 0``, ``ask > 0`` and ``ask ≥ bid`` (two-sided, not crossed: a real 0.00 bid is
+    the market and stays, unsellable); and the quote is from today's session: ``ts`` on today's ET date (nor more than
+    5 s ahead of ``now()``) and, only when ``max_age_s`` is a number, no older than it. ``max_age_s=None`` (the
+    shipped default) sets no intra-session bound: a thin contract's NBBO can stand unchanged for hours and that
+    standing quote is the market (the 2026-12-18 quote-age measurement). A 0/0, a missing ask, a crossed quote or one
+    from an earlier session is not usable.
+
+    The feed is decided once per **position**: the monitor calls :meth:`group` with the position's legs (one, or a
+    vertical's two) before evaluating it, which clears any earlier decision on those contracts (another row on the same
+    contract, #584 L3). If any leg is unusable, every leg reads ``fallback`` for that position, bid and mid together; a
+    WARNING names the contracts, the feeds and the reasons (a stale quote's age), and ``fallbacks`` counts the position
+    once. On a mark-only (closed-market) pass (:attr:`mark_only_pass`) the last OPRA quote is stale by construction, so a
+    fallback there is logged at INFO and counted in ``fallbacks_mark_only`` instead (#584 N1): the WARNING and
+    ``fallbacks`` stay the signal of a real lapse in session. A primary read result is kept for the pass, so a failing
+    chain is not re-pulled per position. A ``fallback`` read error propagates unchanged (each exit path handles one)."""
+
+    def __init__(self, primary, fallback, *, now, max_age_s: float | None = DEFAULT_EXIT_QUOTE_MAX_AGE_S,
+                 primary_name: str = "opra", fallback_name: str = "indicative") -> None:
+        self._primary, self._fallback = primary, fallback
+        self._now = now
+        self._max_age = None if max_age_s is None else float(max_age_s)
+        self.primary_name, self.fallback_name = primary_name, fallback_name
+        self._groups: dict[str, tuple[str, ...]] = {}
+        self._chosen: dict[str, object] = {}
+        self._seen: dict[str, object] = {}       # contract -> the primary's (bid, ask, ts), or the reason it failed
+        self._age: dict[str, float] = {}         # contract -> the primary quote's age (s) when it was judged
+        self._why: dict[str, str] = {}
+        self._kind: dict[str, str] = {}         # contract -> the kind of reason it was unusable (FALLBACK_KINDS)
+        self.mark_only_pass = False
+        self.fallbacks = 0
+        self.fallbacks_mark_only = 0
+        # #584: per reason kind, the positions that fell back (a vertical with two kinds counts once in each)
+        self.fallback_kinds: Counter[str] = Counter()
+        self.fallback_kinds_mark_only: Counter[str] = Counter()
+
+    def group(self, contracts) -> None:
+        """Start a position: its legs' feed is decided together, afresh (no read happens here)."""
+        members = tuple(contracts)
+        for c in members:
+            self._groups[c] = members
+            self._chosen.pop(c, None)
+            self._why.pop(c, None)
+            self._kind.pop(c, None)
+
+    def feed_of(self, contract_symbol: str) -> str | None:
+        """The feed name this position read ``contract_symbol`` from, or None if not read yet."""
+        src = self._chosen.get(contract_symbol)
+        if src is None:
+            return None
+        return self.primary_name if src is self._primary else self.fallback_name
+
+    def _read(self, contract_symbol: str):
+        """The primary's quote (or an error string), read once per pass."""
+        if contract_symbol not in self._seen:
+            try:
+                self._seen[contract_symbol] = self._primary.option_quote(contract_symbol)
+            except Exception as e:  # noqa: BLE001 — a lapse, a timeout or an outage on the exit feed must not stop an exit
+                self._seen[contract_symbol] = _err(e)
+        return self._seen[contract_symbol]
+
+    def _unusable(self, contract_symbol: str) -> tuple[str, str] | None:
+        """``(kind, why)`` the primary quote for ``contract_symbol`` is not usable for an exit, or None when it is.
+        ``kind`` is one of :data:`FALLBACK_KINDS`."""
+        q = self._read(contract_symbol)
+        if isinstance(q, str):
+            return "read_failed", q
+        if q is None:
+            return "no_quote", "no quote"
+        bid, ask, ts = q
+        if not all(isinstance(x, int | float) and not isinstance(x, bool) and math.isfinite(x) for x in (bid, ask)):
+            return "one_sided", f"not two-sided (bid {bid!r}, ask {ask!r})"
+        if bid < 0 or ask <= 0:
+            return "one_sided", f"not two-sided (bid {bid}, ask {ask})"
+        if ask < bid:
+            return "crossed", f"crossed (bid {bid}, ask {ask})"
+        if not isinstance(ts, datetime):
+            return "no_timestamp", f"no quote timestamp ({ts!r})"
+        now = self._now()
+        ts_aware = ts if ts.tzinfo is not None else ts.replace(tzinfo=UTC)
+        age = (now - ts_aware).total_seconds()
+        self._age[contract_symbol] = age
+        bound = "today's session" if self._max_age is None else f"max {self._max_age:g}s, today's session"
+        why = f"stale age={age:.0f}s (quote at {ts_aware.isoformat()}; {bound})"
+        if age < -5.0:
+            return "future_timestamp", why
+        if et_date(ts_aware) != et_date(now):
+            return "earlier_session", why
+        if self._max_age is not None and age > self._max_age:
+            return "too_old", why
+        return None
+
+    def _source(self, contract_symbol: str):
+        src = self._chosen.get(contract_symbol)
+        if src is not None:
+            return src
+        members = self._groups.get(contract_symbol, (contract_symbol,))
+        bad = {m: kw for m in members if (kw := self._unusable(m))}
+        src = self._fallback if bad else self._primary
+        for m in members:
+            self._chosen[m] = src
+        if bad:
+            for m, (kind, why) in bad.items():
+                self._kind[m], self._why[m] = kind, why
+            kinds = sorted({kind for kind, _ in bad.values()})
+            msg = ("exit feed: %s quote unusable for %s (%s) — the exit decision and sell price of %s read the %s "
+                   "quote%s (#583)")
+            args = (self.primary_name, ", ".join(bad), "; ".join(f"{m}: [{k}] {w}" for m, (k, w) in bad.items()),
+                    "/".join(members), self.fallback_name)
+            if self.mark_only_pass:
+                self.fallbacks_mark_only += 1
+                self.fallback_kinds_mark_only.update(kinds)
+                log.info(msg, *args, " on this mark-only pass (nothing is sold)")
+            else:
+                self.fallbacks += 1
+                self.fallback_kinds.update(kinds)
+                log.warning(msg, *args, " this pass")
+        return src
+
+    def option_bid(self, contract_symbol: str) -> float | None:
+        return self._source(contract_symbol).option_bid(contract_symbol)
+
+    def option_mid(self, contract_symbol: str) -> float | None:
+        return self._source(contract_symbol).option_mid(contract_symbol)
+
+    def snapshot(self, contracts) -> dict:
+        """The exit-evaluation record (#583): the feed the decision used (None when it never read the exit feed, which
+        then is not read here either, #584 L2) and per leg both feeds' bid/ask/ts, the exit quote's age, and why it was
+        unusable. Never raises."""
+        out: dict = {"legs": {}}
+        try:
+            contracts = list(contracts)
+            out["feed"] = self.feed_of(contracts[0])
+            for c in contracts:
+                leg: dict = {}
+                if c in self._chosen:
+                    leg[self.primary_name] = _quote_json(self._seen.get(c))
+                    if c in self._age:
+                        leg["age_s"] = round(self._age[c], 1)
+                    if c in self._why:
+                        leg["unusable"] = self._why[c]
+                        leg["unusable_kind"] = self._kind.get(c)
+                else:
+                    leg[self.primary_name] = "not read"
+                try:
+                    q = self._fallback.option_quote(c) if hasattr(self._fallback, "option_quote") else None
+                    leg[self.fallback_name] = _quote_json(q)
+                except Exception as e:  # noqa: BLE001 — a record field only
+                    leg[self.fallback_name] = _err(e)
+                out["legs"][c] = leg
+        except Exception as e:  # noqa: BLE001 — a record field only; never changes an exit
+            out["error"] = _err(e)
+        return out
+
+
+def _quote_json(q):
+    if q is None or isinstance(q, str):
+        return q
+    bid, ask, ts = q
+    return {"bid": bid, "ask": ask, "ts": ts.isoformat() if isinstance(ts, datetime) else ts}
+
+
+def build_exit_quote_provider(data_feed: dict, marks, make_exit_provider, *, now,
+                              max_age_s: float | None = DEFAULT_EXIT_QUOTE_MAX_AGE_S):
+    """The quote provider the real book's exits read (#583), one per monitor pass. ``marks`` is the pass's
+    ``option_monitor`` provider; ``make_exit_provider()`` builds the ``option_exit`` feed's provider and is called only
+    when that feed differs from the mark feed. ``now`` is the clock's ``now`` (the freshness test). The L2 tick
+    (``orchestrator``) and the exit drill (``scripts/drill_exit_paths.py``) both build theirs here, so the drill
+    exercises the L2's exit feed."""
+    mark_feed = data_feed.get("option_monitor", "indicative")
+    exit_feed = data_feed.get("option_exit", mark_feed)   # config_loader's default: exits read the mark feed
+    if exit_feed == mark_feed:
+        return marks
+    return FallbackQuoteProvider(make_exit_provider(), marks, now=now, max_age_s=max_age_s,
+                                 primary_name=exit_feed, fallback_name=mark_feed)
 
 
 class StaticQuoteProvider:

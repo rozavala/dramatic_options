@@ -13,6 +13,7 @@ and ``FixedClock``.
 
 from __future__ import annotations
 
+import json
 import logging
 import math
 from dataclasses import dataclass, field
@@ -116,6 +117,12 @@ def _maybe_resolve_proposal(
     state.resolve_proposal(conn, int(pid), outcome=outcome, brier=b, resolved_at=as_of)
 
 
+def fallback_kinds_text(kinds: dict[str, int]) -> str:
+    """``exit_feed_fallback`` by reason kind for a log line or run note (#584): ``"earlier_session:1, read_failed:2"``,
+    sorted; ``"-"`` when none."""
+    return ", ".join(f"{k}:{n}" for k, n in sorted(kinds.items())) or "-"
+
+
 @dataclass
 class MonitorResult:
     marked: int = 0
@@ -130,6 +137,10 @@ class MonitorResult:
     orphaned: int = 0         # §3c (#444): a triggered exit with no sellable bid, left OPEN and tagged orphaned
     pt_unsellable_bid: int = 0   # #537: a profit-take triggered with its bid under min_close_bid, not acted on (open)
     read_errors: int = 0      # #565: a triggered real exit whose quote read raised or was non-numeric: open, paged
+    exit_feed_fallback: int = 0   # #583: exit quotes read from the mark feed because the exit feed's was unusable
+    exit_feed_fallback_mark_only: int = 0   # #584 N1: the same on a mark-only pass (stale by construction; not a finding)
+    # #584: ``exit_feed_fallback`` by reason kind (convexity_data.FALLBACK_KINDS); a position counts once per kind
+    exit_feed_fallback_kinds: dict[str, int] = field(default_factory=dict)
     unmarked: int = 0
     realized_pnl: float = 0.0
     notes: list[str] = field(default_factory=list)
@@ -172,6 +183,7 @@ def monitor_positions(
     dry_run: bool = True,
     mark_only: bool = False,
     mark_only_cause: str = "market closed",
+    exit_quote_provider: QuoteProvider | None = None,
 ) -> MonitorResult:
     """Mark + apply exits to every open position. Returns a MonitorResult.
 
@@ -201,7 +213,23 @@ def monitor_positions(
     deferred time-stop counts there when its bid clears the same floor (``mark_bound.bid_clears_floor``).
     A real exit whose quote read raises or is not a number (#565) is left open and counted ``read_errors``; the pass
     goes on to the next position.
+
+    #583: ``quote_provider`` marks (the mark, its no-arbitrage bound, and so the profit-take/time-stop triggers);
+    ``exit_quote_provider`` (default: ``quote_provider``) is what every exit DECISION and sell price reads: the
+    deferred time-stop's ``_sellable``, the single leg's bid test and SELL_TO_CLOSE limit, and the vertical's long-leg
+    bid test and close credit. The L2 passes the ``data_feed.option_exit`` feed (OPRA) there, falling back per position
+    to the mark feed (``convexity_data.FallbackQuoteProvider``). A PROFIT-TAKE needs BOTH bids to clear
+    ``min_close_bid``: the mark feed's (#537's junk-quote test on the quote that triggered it, kept) and the exit
+    feed's (the price it sells at). Each fallback, and a vertical close priced off the mark for want of a usable
+    credit, is counted in ``exit_feed_fallback``. Every triggered real exit records its evaluation (the exit feed
+    used, both feeds' bid/ask/timestamp) in ``rationale.exit_quote`` and the log.
     """
+    exit_qp = quote_provider if exit_quote_provider is None else exit_quote_provider
+    if hasattr(exit_qp, "mark_only_pass"):
+        exit_qp.mark_only_pass = bool(mark_only)   # #584 N1: closed-market quotes are stale by construction
+    fallbacks_before = int(getattr(exit_qp, "fallbacks", 0) or 0)
+    fallbacks_mo_before = int(getattr(exit_qp, "fallbacks_mark_only", 0) or 0)
+    kinds_before = dict(getattr(exit_qp, "fallback_kinds", None) or {})
     exits = config.get("convexity_exits", {})
     profit_mult = float(exits.get("profit_take_multiple", 4.0))
     time_stop_dte = int(exits.get("time_stop_dte", 21))
@@ -250,6 +278,10 @@ def monitor_positions(
             log.info("EXPIRED #%d %s @ intrinsic %.2f → P&L $%.0f", pid, pos["contract_symbol"], intrinsic, pnl)
             continue
 
+        if callable(getattr(exit_qp, "group", None)):   # one exit-feed decision per position, both legs (#583, L3)
+            exit_qp.group([pos["contract_symbol"]]
+                          + ([pos["short_contract_symbol"]] if verticals.is_vertical(pos) else []))
+
         # 2. Mark to current mid (a vertical: long mid − short mid), rejected above its no-arbitrage bound (#533).
         try:
             mid = marker.mark(pos)
@@ -269,33 +301,78 @@ def monitor_positions(
         # 3. Profit-take: mark ≥ profit_mult × entry (per-contract basis), on a sellable bid (#537: bid ≥ min_close_bid;
         #    a vertical's long leg). An unsellable trigger is not acted on this tick — no sell, no orphan, and no
         #    time-stop at its mark — and the next tick re-evaluates it.
+        #    #583: the mark feed's bid (the triggering quote, #537) AND the exit feed's bid must both clear the floor.
         if entry_pc > 0 and mid * CONTRACT_MULTIPLIER >= profit_mult * entry_pc:
-            if not sellable_bid(pos, quote_provider, book="real", mid=mid, min_close_bid=min_close_bid):
-                res.pt_unsellable_bid += 1
+            reason = f"profit_take_{profit_mult:g}x"
+            try:
+                if not (sellable_bid(pos, quote_provider, book="real", mid=mid, min_close_bid=min_close_bid)
+                        and (exit_qp is quote_provider
+                             or sellable_bid(pos, exit_qp, book=f"real (exit feed {_feed_name(exit_qp)})", mid=mid,
+                                             min_close_bid=min_close_bid))):
+                    res.pt_unsellable_bid += 1
+                    continue
+                if mark_only:   # it passed both sellable_bid tests just above, so it could have sold (#558)
+                    _defer(res, pos, reason, sellable=True)
+                    continue
+                _exit_position(conn, pos, mid=mid, entry_pc=entry_pc, contracts=contracts,
+                               reason=reason, real_submit=real_submit,
+                               broker=broker, quote_provider=exit_qp, min_close_bid=min_close_bid,
+                               today=today, as_of_iso=as_of_iso, underlying_price_of=underlying_price_of,
+                               conv_map=conv_map, res=res, counter="profit_taken", clock=clock)
                 continue
-            if mark_only:   # it passed sellable_bid just above, so it could have sold (#558)
-                _defer(res, pos, f"profit_take_{profit_mult:g}x", sellable=True)
-                continue
-            _exit_position(conn, pos, mid=mid, entry_pc=entry_pc, contracts=contracts,
-                           reason=f"profit_take_{profit_mult:g}x", real_submit=real_submit,
-                           broker=broker, quote_provider=quote_provider, min_close_bid=min_close_bid,
-                           today=today, as_of_iso=as_of_iso, underlying_price_of=underlying_price_of,
-                           conv_map=conv_map, res=res, counter="profit_taken", clock=clock)
-            continue
+            finally:
+                _record_exit_quotes(conn, pos, exit_qp, trigger=reason, as_of=as_of_iso)
 
         # 4. Time-stop: close when ≤ time_stop_dte days to expiry (avoid the theta/gamma endgame).
         if dte is not None and dte <= time_stop_dte:
-            if mark_only:
-                _defer(res, pos, f"time_stop_{time_stop_dte}dte",
-                       sellable=_sellable(pos, quote_provider, min_close_bid))
-                continue
-            _exit_position(conn, pos, mid=mid, entry_pc=entry_pc, contracts=contracts,
-                           reason=f"time_stop_{time_stop_dte}dte", real_submit=real_submit,
-                           broker=broker, quote_provider=quote_provider, min_close_bid=min_close_bid,
-                           today=today, as_of_iso=as_of_iso, underlying_price_of=underlying_price_of,
-                           conv_map=conv_map, res=res, counter="time_stopped", clock=clock)
+            reason = f"time_stop_{time_stop_dte}dte"
+            try:
+                if mark_only:
+                    _defer(res, pos, reason, sellable=_sellable(pos, exit_qp, min_close_bid))
+                    continue
+                _exit_position(conn, pos, mid=mid, entry_pc=entry_pc, contracts=contracts,
+                               reason=reason, real_submit=real_submit,
+                               broker=broker, quote_provider=exit_qp, min_close_bid=min_close_bid,
+                               today=today, as_of_iso=as_of_iso, underlying_price_of=underlying_price_of,
+                               conv_map=conv_map, res=res, counter="time_stopped", clock=clock)
+            finally:
+                _record_exit_quotes(conn, pos, exit_qp, trigger=reason, as_of=as_of_iso)
 
+    res.exit_feed_fallback += int(getattr(exit_qp, "fallbacks", 0) or 0) - fallbacks_before
+    res.exit_feed_fallback_mark_only = int(getattr(exit_qp, "fallbacks_mark_only", 0) or 0) - fallbacks_mo_before
+    for kind, n in dict(getattr(exit_qp, "fallback_kinds", None) or {}).items():
+        if n - kinds_before.get(kind, 0) > 0:
+            res.exit_feed_fallback_kinds[kind] = res.exit_feed_fallback_kinds.get(kind, 0) + n - kinds_before.get(kind, 0)
     return res
+
+
+def _feed_name(qp) -> str:
+    """The exit feed's name for a log line (the provider's primary), or "mark feed" for a plain provider."""
+    return str(getattr(qp, "primary_name", "mark feed"))
+
+
+def _feed_tag(qp, contract: str) -> str:
+    """" [feed opra]" — the feed that priced this exit (#583), or "" for a plain provider."""
+    feed_of = getattr(qp, "feed_of", None)
+    feed = feed_of(contract) if callable(feed_of) else None
+    return f" [feed {feed}]" if feed else ""
+
+
+def _record_exit_quotes(conn, pos, exit_qp, *, trigger: str, as_of: str) -> None:
+    """#583: record a triggered real exit's evaluation in ``rationale.exit_quote`` and the log: the feed used and both
+    feeds' bid/ask/timestamp per leg, so the record can size the gap between the feeds (and a wide OPRA quote) from
+    01-04. Only for an exit-feed provider (``snapshot``); never raises, never changes the exit."""
+    snap = getattr(exit_qp, "snapshot", None)
+    if not callable(snap):
+        return
+    try:
+        legs = [pos["contract_symbol"]] + ([pos["short_contract_symbol"]] if verticals.is_vertical(pos) else [])
+        note = {"at": as_of, "trigger": trigger, **snap(legs)}
+        state.note_exit_quote(conn, int(pos["id"]), note)
+        log.info("EXIT QUOTES #%s %s (%s): feed %s · %s", pos["id"], pos["contract_symbol"], trigger,
+                 note.get("feed"), json.dumps(note.get("legs"), default=str, sort_keys=True))
+    except Exception as e:  # noqa: BLE001 — a record of the evaluation, never a reason to change or stop an exit
+        log.warning("exit quote record failed #%s %s: %s", pos["id"], pos["contract_symbol"], str(e)[:300])
 
 
 def _defer(res, pos, reason: str, *, sellable: bool = True) -> None:
@@ -419,7 +496,8 @@ def _exit_real_or_sim(
                 if getattr(fill, "unknown", False):
                     _note_unknown(conn, pos, fill, coid, clock, as_of_iso, today)
                 res.closing += 1
-                log.info("SELL_TO_CLOSE submitted #%d %s @ %.2f (resting) → closing", pid, contract, float(bid))
+                log.info("SELL_TO_CLOSE submitted #%d %s @ %.2f%s (resting) → closing", pid, contract, float(bid),
+                         _feed_tag(quote_provider, contract))
                 return
             up = _exit_spot(underlying_price_of, pos["symbol"])
             pnl = _realized(fill.price, entry_pc, contracts)
@@ -427,11 +505,13 @@ def _exit_real_or_sim(
                                as_of=as_of_iso, conv_map=conv_map, exit_spot=up)
             res.closed += 1
             res.realized_pnl += pnl
-            log.info("SELL_TO_CLOSE FILLED #%d %s @ %.2f → P&L $%.0f", pid, contract, fill.price, pnl)
+            log.info("SELL_TO_CLOSE FILLED #%d %s @ %.2f (bid %.2f%s) → P&L $%.0f", pid, contract, fill.price,
+                     float(bid), _feed_tag(quote_provider, contract), pnl)
             return
         # Non-marketable (worthless/illiquid): nothing can be sold, so nothing is booked (§3c, #444). Before it, this
         # booked an in-DB close at the mark while the contract stayed at the broker.
-        _orphan(conn, pos, trigger=reason, why=f"bid {'none' if bid is None else f'{float(bid):.2f}'} below "
+        _orphan(conn, pos, trigger=reason, why=f"bid {'none' if bid is None else f'{float(bid):.2f}'}"
+                                               f"{_feed_tag(quote_provider, contract)} below "
                                                f"min_close_bid {min_close_bid:g}",
                 mid=mid, today=today, as_of_iso=as_of_iso, res=res, counter=counter)
         return
@@ -501,7 +581,15 @@ def _exit_vertical(
         raise _ExitReadError(f"{short} short-leg mid {s_mid!r} / bid {s_bid!r} is not a number: {e!r}") from e
     credit = round(float(long_bid) - s_ask, 2) if s_ask is not None else None
     if credit is None or credit <= 0:
+        legs_credit = credit
         credit = round(float(mid), 2) if mid and mid > 0 else None
+        if credit is not None:   # #583: priced off the mark, not the legs' quotes: counted and warned as a fallback
+            res.exit_feed_fallback += 1
+            res.exit_feed_fallback_kinds["vertical_mark_credit"] = (
+                res.exit_feed_fallback_kinds.get("vertical_mark_credit", 0) + 1)
+            log.warning("vertical close #%d +%s/-%s: no usable credit from the%s leg quotes (long bid %s, short ask %s, "
+                        "credit %s) — priced off the mark %.2f (exit_feed_fallback)", pid, contract, short,
+                        _feed_tag(quote_provider, contract), long_bid, s_ask, legs_credit, credit)
     if credit is not None and not math.isfinite(credit):   # #563 review F1: a NaN/inf leg quote never prices a close
         log.warning("vertical close #%d +%s/-%s: credit %s is not finite (long bid %s, short ask %s) — not submitted",
                     pid, contract, short, credit, long_bid, s_ask)
@@ -528,8 +616,8 @@ def _exit_vertical(
         if getattr(fill, "unknown", False):
             _note_unknown(conn, pos, fill, coid, clock, as_of_iso, today)
         res.closing += 1
-        log.info("VERTICAL CLOSE submitted #%d +%s/-%s @ %.2f credit (resting) → closing", pid, contract, short,
-                 credit)
+        log.info("VERTICAL CLOSE submitted #%d +%s/-%s @ %.2f credit%s (resting) → closing", pid, contract, short,
+                 credit, _feed_tag(quote_provider, contract))
         return True
     up = _exit_spot(underlying_price_of, pos["symbol"])
     pnl = _realized(fill.price, entry_pc, contracts)

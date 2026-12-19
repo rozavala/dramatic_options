@@ -486,6 +486,25 @@ def tag_orphaned_position(conn: sqlite3.Connection, position_id: int, *, trigger
     return tag, paged
 
 
+def note_exit_quote(conn: sqlite3.Connection, position_id: int, note: dict) -> None:
+    """#583: record the latest exit evaluation of a real position in ``rationale.exit_quote`` (the trigger, the exit
+    feed used, both feeds' bid/ask/timestamp per leg), overwriting the previous one; on a close it is the evaluation
+    that priced the sale. Read-modify-write like ``tag_orphaned_position``. Atomic."""
+    import json
+
+    with conn:
+        row = conn.execute("SELECT rationale FROM convexity_positions WHERE id = ?", (position_id,)).fetchone()
+        raw = row["rationale"] if row else None
+        rat = _json_or_none(raw)
+        if rat is None:
+            rat = {} if raw in (None, "", "null") else {"raw": raw}
+        if not isinstance(rat, dict):
+            rat = {"raw": rat}
+        rat["exit_quote"] = note
+        conn.execute("UPDATE convexity_positions SET rationale = ? WHERE id = ?",
+                     (json.dumps(rat, default=str), position_id))
+
+
 def revert_closing_to_open(conn: sqlite3.Connection, position_id: int, *, reason: str) -> None:
     """A close order failed terminally → reopen so the monitor re-evaluates next cycle. Atomic.
 

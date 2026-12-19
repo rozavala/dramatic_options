@@ -117,6 +117,23 @@ These segment a weekly sweep's own ledger, not `runs`. The script cannot see the
 `held_reads` (§10.13) and `council_repeat_sessions` (§10.12) carry their own `model_mix` per row and key to the L1's
 `run_id`, so they inherit that L1's segment.
 
+## Staged for Mon 2027-01-04: the exit feed (#583; not yet in `runs`)
+
+The row moves into the table above, with its run id, once the first run carrying it exists. Source: STANDING_STATE
+(operator word 2026-12-17, option A) and `PREREG_DATA_FEED_OPRA_SEQUENCING.md` §9; draft PR #584 (branch
+`fix/583-exit-feed-opra`), to merge on the 2027-01-02/03 weekend. #576's `frame_version` move lands at the same
+boundary (its own staged section).
+- `data_feed`: + `"option_exit": "opra"`, `"option_exit_max_age_s": null` (`monitor.exit_quote_max_age_s`: no
+  intra-session age bound, same-session only; operator word 2026-12-19, on the 2026-12-18 quote-age measurement
+  `~/drill-2026-12/quote_age.csv`;
+  setting a bound is its own `data_feed` move). The real book's exit decisions and sell prices read OPRA (a profit-take needs
+  the indicative bid too, #537 kept; option (a), operator word 2026-12-19), falling back per position to indicative (counted `exit_feed_fallback`); marks,
+  triggers and the null books unchanged. It segments the real book's exits (which prices a close, and whether a cheap
+  contract is sellable). **Effective from the first L2 tick after the deploy (Mon 01-04 09:00 ET)**: `data_feed` is
+  stamped on every run, so the first run after the deploy carries it (possibly the Sun 01-03 L0); the 01-04 morning L2
+  exits already read OPRA; the first council L1 under it is Mon 01-04. No `model_mix` key; `frame_version` does not
+  move. A run under the `OPRA_REVERTED` latch stamps `option_gate: indicative` beside `option_exit: opra`.
+
 ## Staged for boundary B, Mon 2026-12-07 (not yet in `runs`)
 
 Rows move into the table above, with their run ids, once the first run carrying them exists. Source: STANDING_STATE

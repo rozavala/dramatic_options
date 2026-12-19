@@ -187,11 +187,12 @@ class AlpacaClient:
         return self._options.get_option_chain(req)
 
     def option_quote_tuples(self, underlying: str, *, feed: OptionsFeed = OptionsFeed.INDICATIVE):
-        """Current chain flattened to ``[{symbol, bid, ask}, ...]`` (FSSD §8b tradability #1).
+        """Current chain flattened to ``[{symbol, bid, ask, ts}, ...]`` (FSSD §8b tradability #1).
 
         A *current-snapshot* read for the option-tradability CEILING — never point-in-time
         (historical option liquidity does not exist on this stack). Returns the latest_quote
-        bid/ask per contract; contracts without a quote get None bid/ask.
+        bid/ask per contract and its ``timestamp`` as ``ts`` (#583: the exit feed's freshness test);
+        contracts without a quote get None bid/ask/ts.
         """
         chain = self.get_option_chain(underlying, feed=feed)
         items = chain.items() if hasattr(chain, "items") else []
@@ -202,5 +203,6 @@ class AlpacaClient:
                 "symbol": osym,
                 "bid": getattr(lq, "bid_price", None) if lq else None,
                 "ask": getattr(lq, "ask_price", None) if lq else None,
+                "ts": getattr(lq, "timestamp", None) if lq else None,
             })
         return out

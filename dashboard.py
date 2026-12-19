@@ -689,7 +689,8 @@ def main() -> None:
                         else f" · disagree-veto lapsed {v['until']}")
         st.caption(f"regime — feeds (run #{f['run_id'] or '—'}, {f['as_of'] or '—'}): "
                    f"gate {f['option_gate'] or '—'} · bars {f['equity_bars'] or '—'} · "
-                   f"monitor {f['option_monitor'] or '—'}{veto_txt} · frame {f['frame_version'] or '—'}")
+                   f"monitor {f['option_monitor'] or '—'} · exit {f.get('option_exit') or '—'}{veto_txt} · "
+                   f"frame {f['frame_version'] or '—'}")
         models = " · ".join(f"{r} {m}" for r, m in c["models"].items()) or "—"
         extras = " · ".join(f"{k} {val}" for k, val in c["extras"].items())
         st.caption(f"council (run #{c['run_id'] or '—'}, {c['as_of'] or '—'}): "

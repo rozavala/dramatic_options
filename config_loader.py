@@ -17,7 +17,7 @@ from typing import Any
 
 from dotenv import load_dotenv
 
-from feeds import FeedConfigError
+from feeds import FeedConfigError, validate_exit_quote_max_age
 from feeds import validate as validate_data_feed
 
 BASE_DIR = Path(__file__).resolve().parent
@@ -82,6 +82,9 @@ def load_config() -> dict[str, Any]:
     df.setdefault("equity_bars", "iex")
     df.setdefault("option_gate", "indicative")
     df.setdefault("option_monitor", "indicative")
+    # #583: a config without the exit role reads exits from the mark feed (the pre-#583 behaviour); the shipped
+    # config sets it explicitly.
+    df.setdefault("option_exit", df["option_monitor"])
     df.setdefault("dualread_revert_enabled", False)
     # The §5 dual-read REVERT override (#72, Phase 3): a runtime sentinel file ``OPRA_REVERTED`` at
     # repo root (the KILL-file precedent) FORCES option_gate→indicative until an operator removes it.
@@ -96,6 +99,11 @@ def load_config() -> dict[str, Any]:
         df["_dualread_reverted"] = True  # provenance for the stamp/log (a comment key, dropped from frame)
     try:
         validate_data_feed(df)
+        # #584: the exit feed's age bound decides which feed prices a real exit; a bad value fails closed here.
+        mon = config.get("monitor", {})
+        if not isinstance(mon, dict):
+            raise FeedConfigError(f"config.monitor must be an object, got {type(mon).__name__}")
+        validate_exit_quote_max_age(mon.get("exit_quote_max_age_s"))
     except FeedConfigError as e:
         raise ConfigError(str(e)) from e
 
@@ -224,5 +232,16 @@ def data_feed_stamp(config: dict[str, Any]) -> str:
 
     Lets the forward record segment by data regime — the gate's RV/option inputs and the discovery
     funnel all hang off these (companion to ``frame_version`` / ``model_mix``). Comment keys dropped so
-    a docs-only edit doesn't churn the stamp."""
-    return json.dumps(_drop_comments(config.get("data_feed", {})), sort_keys=True, default=str)
+    a docs-only edit doesn't churn the stamp.
+
+    #584 N2: when exits read their own feed (``option_exit`` set and not the mark feed), the exit feed's freshness
+    bound ``monitor.exit_quote_max_age_s`` decides which feed prices a real exit, so it is stamped beside it as
+    ``option_exit_max_age_s``: JSON ``null`` when there is no intra-session bound (the shipped default; the quote must
+    still be on today's session), else the bound in seconds as a float."""
+    from feeds import DEFAULT_EXIT_QUOTE_MAX_AGE_S
+
+    df = _drop_comments(config.get("data_feed", {}))
+    if isinstance(df, dict) and df.get("option_exit") not in (None, df.get("option_monitor")):
+        bound = (config.get("monitor", {}) or {}).get("exit_quote_max_age_s", DEFAULT_EXIT_QUOTE_MAX_AGE_S)
+        df["option_exit_max_age_s"] = None if bound is None else float(bound)
+    return json.dumps(df, sort_keys=True, default=str)

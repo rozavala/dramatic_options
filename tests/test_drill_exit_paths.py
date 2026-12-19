@@ -24,13 +24,19 @@ from types import SimpleNamespace
 
 import pytest
 from alpaca.common.enums import BaseURL
+from alpaca.data.enums import OptionsFeed
 
 import config_loader
 import notify
 import orchestrator
 import risk
 from clock import FixedClock
-from convexity_data import StaticQuoteProvider
+from convexity_data import (
+    AlpacaQuoteProvider,
+    FallbackQuoteProvider,
+    StaticQuoteProvider,
+    build_exit_quote_provider,
+)
 from convexity_gate import Contract
 
 REPO = Path(__file__).resolve().parents[1]
@@ -130,15 +136,28 @@ class FakeVenue:
 
 
 class FakeMarket:
+    """The venue's own quotes are the tradable market (OPRA). ``indicative`` overrides what the mark feed shows for
+    the contracts it names (#583: the two feeds disagree)."""
+
     def __init__(self, venue, clock, spot=11.4):
         self.venue, self.clock, self.spot = venue, clock, spot
         self.blank = False          # no usable quote at all (a dead feed)
+        self.exit_blank = False     # only the exit feed (OPRA) has nothing
+        self.indicative: dict = {}
 
-    def quotes(self):
+    @staticmethod
+    def _static(q):
+        return StaticQuoteProvider({s: (b + a) / 2 for s, (b, a) in q.items()}, bids={s: b for s, (b, _) in q.items()})
+
+    def quotes(self):               # the mark feed (data_feed.option_monitor)
         if self.blank:
             return StaticQuoteProvider({}, bids={})
-        q = self.venue.quotes
-        return StaticQuoteProvider({s: (b + a) / 2 for s, (b, a) in q.items()}, bids={s: b for s, (b, _) in q.items()})
+        return self._static({**self.venue.quotes, **self.indicative})
+
+    def exit_quotes(self, marks):   # the L2's exit wiring over the real builder (data_feed.option_exit)
+        return build_exit_quote_provider(BASE_CONFIG["data_feed"], marks,
+                                         lambda: AlpacaQuoteProvider(_VenueChain(self), option_feed=OptionsFeed.OPRA),
+                                         now=self.clock.now)
 
     def underlying_price(self, symbol):
         return self.spot
@@ -147,6 +166,20 @@ class FakeMarket:
         from options_tradability import parse_osi
         return [Contract(s, parse_osi(s)["expiry"], "C", parse_osi(s)["strike"], b, a)
                 for s, (b, a) in self.venue.quotes.items()]
+
+
+class _VenueChain:
+    """The read-only chain surface the exit feed's ``AlpacaQuoteProvider`` reads: the venue's own quotes (the tradable
+    market), stamped with the clock's now, in ``AlpacaClient.option_quote_tuples``'s row shape."""
+
+    def __init__(self, market):
+        self._m = market
+
+    def option_quote_tuples(self, underlying, *, feed=None):
+        if self._m.blank or self._m.exit_blank:
+            return []
+        return [{"symbol": s, "bid": b, "ask": a, "ts": self._m.clock.now()}
+                for s, (b, a) in self._m.venue.quotes.items() if s.startswith(underlying)]
 
 
 @pytest.fixture
@@ -504,6 +537,91 @@ def test_profit_take_sells_and_reconciles_to_closed(env, capsys):
     assert len(_sells(env)) == 1 and float(_sells(env)[0].limit_price) == 0.20
     out = capsys.readouterr().out
     assert "verdict: MATCH" in out and "CHECK FAIL" not in out
+
+
+def test_profit_take_on_a_penny_indicative_quote_is_refused_whatever_opra_shows(env, capsys):
+    # #583 review F1: a profit-take needs the triggering (mark-feed) quote's bid to clear min_close_bid too (#537's
+    # junk-quote test, kept). The D1 shape (indicative 0.01, OPRA 0.20) is therefore NOT sold as a profit-take: the
+    # drill's check fails, and the refusal is the right one: nothing sent, the row stays open, counted unsellable.
+    db = _open(env, "profit-take")
+    env.market.indicative = {OTM: (0.01, 0.02)}
+    n = len(env.venue.submitted)
+    assert env.run("--path", "profit-take", "--db", str(db), "--step", "tick", "--send") == 3   # the check fails
+    assert len(env.venue.submitted) == n and _rows(db)[0]["status"] == "open"
+    out = capsys.readouterr().out
+    assert "pt_unsellable_bid=1" in out and "CHECK FAIL" in out
+
+
+def test_time_stop_sells_on_the_opra_bid_when_indicative_is_under_the_floor(env, capsys):
+    # #583, the D1 fix: the mark feed (indicative) shows a penny bid under min_close_bid while the tradable market
+    # (OPRA, the venue) bids 0.20. The drill builds its exits as the L2 does, so the time-stop sells at the OPRA bid.
+    db = _open(env, "time-stop")
+    env.market.indicative = {OTM: (0.01, 0.02)}
+    assert env.run("--path", "time-stop", "--db", str(db), "--step", "tick", "--send") == 0
+    row = _rows(db)[0]
+    assert row["status"] == "closed" and row["exit_reason"] == "time_stop_21dte"
+    assert [float(o.limit_price) for o in _sells(env)] == [0.20]
+    assert json.loads(row["rationale"])["exit_quote"]["feed"] == "opra"
+    out = capsys.readouterr().out
+    assert "orphaned=0" in out and "exit_feed_fallback=0" in out and "verdict: MATCH" in out
+
+
+def test_flatten_prices_its_sell_off_the_exit_feed(env):
+    db = _open(env, "unsellable")
+    assert env.run("--path", "unsellable", "--db", str(db), "--step", "tick", "--send") == 0
+    with sqlite3.connect(db) as c:   # a pre-§3c unsellable in-DB close (#444): the venue still holds the contract
+        c.execute("UPDATE convexity_positions SET status='closed', exit_reason='time_stop_21dte_unsellable'")
+    env.market.indicative = {OTM: (0.01, 0.02)}
+    assert env.run("--path", "unsellable", "--db", str(db), "--step", "flatten", "--send") == 0
+    assert float(env.venue.submitted[-1].limit_price) == 0.20 and env.venue.positions[OTM] == 0
+
+
+def test_resting_quotes_pass_the_exit_feed_fallback_count_through(env):
+    marks = StaticQuoteProvider({OTM: 0.22}, bids={OTM: 0.20})
+    env.market.blank = True    # the exit feed has nothing: the position falls back
+    fb = env.market.exit_quotes(marks)
+    rq = drill.RestingQuotes(fb, 2.0)
+    assert rq.option_bid(OTM) == pytest.approx(0.48)   # ask (0.24) × 2 from the fallback quote
+    assert rq.fallbacks == fb.fallbacks == 1 and rq.feed_of(OTM) == "indicative"
+
+
+def test_resting_quotes_pass_the_mark_only_flag_to_the_exit_feed(env):
+    # #584: the monitor SETS mark_only_pass on the provider it is given; through the wrapper it must reach the
+    # FallbackQuoteProvider, so a closed-market tick's fallback is counted mark-only (INFO), not as a lapse.
+    marks = StaticQuoteProvider({OTM: 0.22}, bids={OTM: 0.20})
+    env.market.blank = True
+    fb = env.market.exit_quotes(marks)
+    rq = drill.RestingQuotes(fb, 2.0)
+    rq.mark_only_pass = True
+    assert fb.mark_only_pass is True and rq.mark_only_pass is True
+    rq.option_bid(OTM)
+    assert (fb.fallbacks, fb.fallbacks_mark_only) == (0, 1)
+
+
+def test_a_closed_market_resting_close_tick_reports_its_fallback_as_mark_only(env, capsys):
+    db = _open(env, "resting-close")
+    _at(env, DAY1, False)
+    env.market.exit_blank = True    # the exit feed has nothing (closed market): the position falls back
+    env.run("--path", "resting-close", "--db", str(db), "--step", "tick", "--send")
+    out = capsys.readouterr().out
+    assert "exit_feed_fallback=0 (-) exit_feed_fallback_mark_only=1" in out
+
+
+def test_the_real_alpaca_market_builds_the_l2_exit_feed(monkeypatch):
+    import data.alpaca_client as ac
+
+    monkeypatch.setattr(ac, "AlpacaClient", lambda *a, **k: object())
+    cfg = copy.deepcopy(BASE_CONFIG)
+    cfg["monitor"]["exit_quote_max_age_s"] = 30   # read from config, not the module default
+    m = drill.AlpacaMarket(cfg, "k", "s")
+    marks = m.quotes()
+    ex = m.exit_quotes(marks)
+    assert isinstance(ex, FallbackQuoteProvider) and ex._fallback is marks
+    assert (ex._primary._option_feed, marks._option_feed) == (OptionsFeed.OPRA, OptionsFeed.INDICATIVE)
+    assert ex._max_age == 30
+    shipped = drill.AlpacaMarket(copy.deepcopy(BASE_CONFIG), "k", "s")   # null: same-session only, as the L2 tick
+    assert BASE_CONFIG["monitor"]["exit_quote_max_age_s"] is None
+    assert shipped.exit_quotes(shipped.quotes())._max_age is None
 
 
 def test_time_stop_sells_and_closes(env):
