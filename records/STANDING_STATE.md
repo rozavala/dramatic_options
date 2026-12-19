@@ -329,6 +329,12 @@ The header's absence is itself a signal.
   fundamental-acceleration feed (closed 2026-07-01).
 
 ## Staged / pending (the operator's)
+- **IRDM universe removal — PROPOSED 2026-12-19, awaiting the operator's word (draft PR;
+  `records/2026-12-19_irdm_removal.md`).** Iridium was acquired by Rocket Lab (8-K 2.01/3.01 and Nasdaq 25-NSE for the
+  common 2026-12-17; venue inactive from 12-18; listing guard L1 #2483). Scope mirrors ATKR's: `config.universe.themes`
+  only (49 → 48); it stays in the frozen `space_smallcap` cluster and `universe_register.json`; its three open null rows
+  (shadow #26, 3B #27/#56) are untouched (settlement is #586). Not record-segmenting (no stamp moves; segment register
+  "universe membership with no cluster-map change"), so it would take effect on merge.
 - **Profit program (operator word 2026-11-03; `records/2026-11-03_profit_program_DRAFTS.md`; merged as
   rozavala/dramatic_options#411, DEV deploy green 11-03; D3 step 2 follows on the same branch):** D0 execution ledger, D4 IV history (+ nightly `iv_term_snapshot`),
   D3b falsifier ledger (CC-encoded specs; **operator 2026-11-06:** bnpl_payments dropped as unreadable — KLAR has no XBRL quarterlies — and KKR's alt_capital kept as written, noted that GAAP `Revenues` includes investment income; FIG, STUB, NTSK still to confirm; the first read, FIG, has a correction note, #429) are telemetry; **D1 ranked backfill is
