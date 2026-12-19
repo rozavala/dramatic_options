@@ -16,14 +16,16 @@ The header's absence is itself a signal.
   either sign at the 12-17 close.
   - **What moves:** a new role `data_feed.option_exit = "opra"`: every exit's bid-floor test (#558/#563), the
     SELL_TO_CLOSE limit and a vertical's close credit. **A profit-take needs BOTH bids** ≥ `min_close_bid`: the
-    triggering indicative quote's (#537's junk-quote test, kept) and OPRA's; so D1's pair time-stops, it does not
-    profit-take.
+    triggering indicative quote's (#537's junk-quote test, kept) and OPRA's, and sells at the OPRA bid; the trigger's
+    input (the mark) is unchanged. **Operator word 2026-12-19: option (a)**; option (b), confirming the trigger on
+    OPRA's mid, was considered and not taken. So D1's pair time-stops, it does not profit-take.
   - **What does not:** the mark (`option_monitor` indicative), unrealized P&L, drawdown and the kill rule's drawdown
     leg, the profit-take/time-stop triggers, the DRY_RUN in-DB close at mark, the null books (shadow, 3A, 3B, still on
     indicative throughout), the gate, every frozen number; `frame_version` does not move. `OPRA_REVERTED` moves
     `option_gate` only.
   - **Usable OPRA quote:** two-sided, not crossed, stamped on today's ET session date. **No intra-session age bound**
-    (`monitor.exit_quote_max_age_s: null`; §9 amendment 2026-12-18 on PR #584, from the quote-age measurement
+    (`monitor.exit_quote_max_age_s: null`; **operator word 2026-12-19**, reversible by a dated edit to that one
+    setting; from the quote-age measurement
     `~/drill-2026-12/quote_age.csv`, Fri 12-18, 39 reads 09:33–15:54 ET over the six held contracts plus the drill's
     SOFI, 0 read errors: 22% of OPRA reads were > 120 s old, TITN270617C00030000 49% and PL270115C00040000 100%, and
     the indicative quote carried OPRA's timestamp (242 of 273 pairs identical, 31 differing by 1 s: sequential

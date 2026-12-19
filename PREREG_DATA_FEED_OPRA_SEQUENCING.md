@@ -185,7 +185,9 @@ free feed (risk marking degrades-and-continues; never blinded).
 
 ## 9. Amendment 2026-12-17 — the real book's exits read OPRA; marks stay free (#583, option A)
 
-*Operator word 2026-12-17 ("let's do A on #583"); written 2026-12-18, revised after the #584 review. §7's last sentence
+*Operator word 2026-12-17 ("let's do A on #583"); written 2026-12-18, revised after the #584 review. Operator word
+2026-12-19 on two points of it: the profit-take rule (option (a), below) and dropping the intra-session age bound (the
+usable-quote test, below). §7's last sentence
 ("The L2 monitor stays pinned to the free feed") and `PREREG_THEMATIC_CONVEXITY.md`'s 2026-06-08 note
 ("`option_monitor` stays free") are left visible; this amendment narrows them.*
 
@@ -194,12 +196,13 @@ fails closed at load). The real book's exit decisions and sell prices read it:
 - every exit's bid-floor test (`bid_clears_floor`, #563) and its SELL_TO_CLOSE limit (the bid), the deferred
   time-stop's sellable count (`monitor._sellable`, #558), and a vertical's long-leg bid test and close credit (long
   bid − short ask). This is the D1 fix: a time-stop on a contract OPRA bids at or above `min_close_bid` sells there.
-- **A profit-take needs BOTH bids** to clear `min_close_bid` (0.05, unchanged): the bid of the quote that triggered it,
+- **A profit-take needs BOTH bids** (option (a), operator word 2026-12-19) to clear `min_close_bid` (0.05, unchanged): the bid of the quote that triggered it,
   on the mark feed (indicative), and the OPRA bid; it sells at the OPRA bid. #537's junk-quote test
   (`PREREG_FIXED_BASKET_NULL.md`, conformance note 2026-11-19, unchanged) is therefore **kept on the mark feed**, and
   OPRA is an **additional** condition. Without it, a junk indicative quote (0.00/10.00 marking 5.00 on a $0.30 entry)
   would trigger a 10× profit-take that the real OPRA bid (0.25) then sells, or that DRY_RUN books at 5.00. The trigger's
-  input (the mark) does not change; changing it needs the operator's word. Consequence, stated: the D1 quote pair
+  input (the mark) does not change. Option (b), confirming the trigger on OPRA's mid, was considered and not taken;
+  changing the trigger's input needs the operator's word. Consequence, stated: the D1 quote pair
   (indicative 0.01, OPRA 0.06) does not profit-take; it time-stops and sells at 0.06 once the time-stop is due.
 
 **What does not change.** `option_monitor` stays INDICATIVE: the mark, its no-arbitrage bound (#533), unrealized P&L,
@@ -223,7 +226,8 @@ the record has them.
 bid and ask are finite, `bid ≥ 0`, `ask > 0`, `ask ≥ bid` (a real 0.00 bid with an ask is the market: unsellable, never
 a fallback), and its timestamp is on today's ET date (nor more than 5 s ahead of the clock). **There is no
 intra-session age bound** (`monitor.exit_quote_max_age_s: null`, the one place to change it; a positive number would
-also reject a quote older than that many seconds). The bound is a plumbing setting on a data read, not a strategy
+also reject a quote older than that many seconds). Dropping the bound is the operator's decision (operator word
+2026-12-19, on the 2026-12-18 measurement below); it is reversible by a dated edit to that one setting. The bound is a plumbing setting on a data read, not a strategy
 number: it only decides which feed is read. It is stamped (`runs.data_feed.option_exit_max_age_s`, JSON `null`), so
 **changing it is a dated, record-segmenting edit**. The exit record carries the quote's `age_s` whenever the exit
 feed was read and the quote reached the timestamp test (a read error, no quote, a one-sided or crossed quote, or a
