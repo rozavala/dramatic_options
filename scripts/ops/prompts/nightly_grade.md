@@ -58,7 +58,9 @@ that differs from the newest banner is a FINDING unless STANDING_STATE records a
    reversed (a 3rd read after a decision is reported but never changes it). A name that goes dormant before a
    decision is "not measurable" and stays out of the count unless it is read again. Continue the running count from
    STANDING_STATE's watch line: decided real entries (the first 5 are the trigger's denominator) against the pinned
-   trigger, with backfill entries reported beside it, not in it.
+   trigger, with backfill entries reported beside it, not in it. A backfill entered on a strategist `include=false`
+   read (RDW #13, SMCI #16, UUUU #20) is reported beside the count as "entered include=false", never as "reversed":
+   it had no include to persist (§10.12 look, Q1 A, operator word 2026-12-21).
    Running tallies (continue the newest banner's counts, by ROLE): register-thesis consensus-leak, falsifier misuse,
    misattributed claims (check `flagged_unsupported`), productive uses; marker-refresh reads (fresh-as-current /
    at_surfacing misread / since-surfacing contrast; quote any verdict flip). Driver scope (criterion 3, STANDING_STATE):

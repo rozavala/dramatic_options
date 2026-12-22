@@ -1,12 +1,15 @@
-# 2026-12-22 — The §10.12 probe look: both reads, the RDW `include=false` question, carry confirmation (DRAFT)
+# 2026-12-22 — The §10.12 probe look: both reads, the RDW `include=false` question, carry confirmation (decision)
 
-**Status: DRAFT, awaiting the operator's word. Nothing here is in force.** PREREG_COUNCIL_GATE_SEPARATION §10.12
-(the council repeat-read probe, Arm A; full pre-registration `records/2026-11-14_council_repeat_probe_armA_PREREG.md`)
-pins **one look** after the segment. That look reads Read 1 and Read 2, includes the persistence watch's trigger if
-it fires, and settles two questions: the RDW backfill `include=false` question, and whether a carry waits for the
-next L1's read. This draft gives the data, marks each outcome the PREREG decides mechanically as **"per §10.12,
-pre-stated"**, and sets out each judgement as options with a recommendation for the operator's word. It changes no
-code, config, prompt or PREREG text.
+**Status: DECIDED 2026-12-21 (US-Eastern; operator word "Sure, A makes sense", on draft PR #589): option A on Q1
+and option A on Q2.** The record was drafted 2026-12-22 UTC (the evening of 12-21 ET), hence the file date. The word
+was relayed to CC through the session lead; this record did not hear it directly.
+PREREG_COUNCIL_GATE_SEPARATION §10.12 (the council repeat-read probe, Arm A; full pre-registration
+`records/2026-11-14_council_repeat_probe_armA_PREREG.md`) pins **one look** after the segment. That look reads Read 1
+and Read 2, includes the persistence watch's trigger if it fires, and settles two questions: the RDW backfill
+`include=false` question, and whether a carry waits for the next L1's read. Outcomes the PREREG decides mechanically
+are marked **"per §10.12, pre-stated"**. The two judgements were drafted as options with a recommendation; the
+operator chose the recommendation on both. **F2 (switching the pack capture off) stays a proposal, not decided.**
+No code, config or council prompt changes. Q1 A changes only the nightly grade's wording (§9, F3).
 
 ## 1. What the probe was, and what it pre-stated
 
@@ -141,22 +144,22 @@ band. The expected "1–2 of 5 repeats at MODERATE at floor contact" did not hap
   name-sessions. A single `include` read is a faithful draw of the strategist on that evidence. A lone `include=false`
   is not a coin flip that a re-read would undo. RDW's ten straight `include=false` reads say the same across nights.
 
-**Options.**
+**Decision: A (operator word 2026-12-21).** B and C were considered and not taken.
 
-- **A (recommended): count `include` reads as they are, and label the class correctly.**
+- **A (chosen): count `include` reads as they are, and label the class correctly.**
   - Read 2 cleared 80%, so an `include=false` read counts as a read. This is the reading the PREREG leaves standing
     at ≥ 80%.
   - Record that RDW, SMCI #16 and UUUU #20 were **entered on `include=false`**. The persistence watch reports them
     beside the count as "entered `include=false`: no include to persist" rather than "reversed". TITN #7 stays
     "reversed" (it entered `include=true` and read NEUTRAL, then LOW `include=false`).
   - No rule, floor, prompt or gate changes, and no stamp.
-  - **Cost:** one clause in the nightly grade's persistence paragraph and the STANDING_STATE watch line (follow-up
-    F3). The running count of real entries is unchanged; backfills were always beside it.
-- **B: count the reads, keep the "reversed" label.**
+  - **Cost:** one clause in the nightly grade's persistence paragraph and the STANDING_STATE watch line (F3, applied
+    with this decision). The running count of real entries is unchanged; backfills were always beside it.
+- **B (not taken): count the reads, keep the "reversed" label.**
   - The same reading as A, with no wording change.
   - **Cost:** nothing now. But the beside-count line keeps calling three entries "reversed" when no read reversed
     them, and a later reader can mistake that for council instability.
-- **C: make it a rule, so backfill admits only `include=true` names.**
+- **C (not taken): make it a rule, so backfill admits only `include=true` names.**
   - This needs a PREREG_THEMATIC_CONVEXITY §5 amendment and a `convexity_book.backfill` edit. That is a
     `frame_version` move, so it is **record-segmenting**. It would need its own pre-registration and could land only
     at a boundary (see §7).
@@ -165,11 +168,11 @@ band. The expected "1–2 of 5 repeats at MODERATE at floor contact" did not hap
   - **Cost:** in the segment, 1 of 109 records was `include=true`. Requiring it would leave the backfill path almost
     never able to fire, which reverses the 11-03 amendment's purpose (more shots for an idle book). It would also
     touch the same config block as draft #576.
-  - Not recommended. The backfill's own pre-stated stop rule (≥ 8 backfill entries ≥ 90 days old) is where
+  - Not taken. The backfill's own pre-stated stop rule (≥ 8 backfill entries ≥ 90 days old) is where
     `include=false` entries get judged, forward.
 
-**Recommendation: A.** The PREREG's fallback did not fire, so the read counts. The honest finding is that RDW was
-never `include=true`, not that a lone read reversed it.
+**Why A.** The PREREG's fallback did not fire, so the read counts. The honest finding is that RDW was never
+`include=true`, not that a lone read reversed it.
 
 ### Q2. Does a carry wait for the next L1's read? (carry confirmation)
 
@@ -198,16 +201,16 @@ never `include=true`, not that a lone read reversed it.
   variation, was dropped. Cross-night stability is what the persistence watch measures (HL and FLNC: 0 of 2
   persisted), and its trigger has not yet fired.
 
-**Options.**
+**Decision: A (operator word 2026-12-21).** B and C were considered and not taken.
 
-- **A (recommended): no. A carry does not wait for the next L1's read. The question re-opens only through the
+- **A (chosen): no. A carry does not wait for the next L1's read. The question re-opens only through the
   persistence watch's pinned trigger.**
   - The probe found nothing on fixed evidence that a confirmation read would correct. The cross-night question
     stays with the watch that already owns it, and the watch's trigger, when it fires, owes the same dated look.
   - **Cost:** none. Carry-over runs as it does today, with no code, config or stamp change.
   - **Residual risk, stated:** a carry can fill a name whose next read is lower, as with both decided real entries
     so far. That risk is bounded by the frozen per-name 1% cap and flat-by-slots sizing.
-- **B: yes. A carry waits for the next L1's read and proceeds only if that read still qualifies.**
+- **B (not taken): yes. A carry waits for the next L1's read and proceeds only if that read still qualifies.**
   - "Qualifies" would be ≥ floor for an above-floor entry, and for a backfill still in the pool and top-ranked.
     Defining that is itself a design question, and for an `include=false` backfill it can only re-check the rank.
   - **Cost:**
@@ -216,14 +219,14 @@ never `include=true`, not that a lone read reversed it.
       pre-registration").
     - It changes what fills, so it is **record-segmenting** and lands only at a boundary (see §7).
     - The probe gives it no support, because Read 1 is not evaluable.
-- **C: defer the decision to the §10.11a second-drought look (~2027-01-05 at the earliest) or to the watch's
+- **C (not taken): defer the decision to the §10.11a second-drought look (~2027-01-05 at the earliest) or to the watch's
   trigger.**
-  - This differs from A only in leaving the question formally open. It is not recommended, because §10.12 asks this
+  - This differs from A only in leaving the question formally open. It was not taken, because §10.12 asks this
     look to settle it, and A already routes any new evidence to the watch's trigger.
 
-**Recommendation: A.**
+**In force from the word:** carry-over runs exactly as it does today; nothing to deploy.
 
-## 6. What does not change (under every recommended option)
+## 6. What does not change
 
 - **The frozen numbers:** the book is 10% of the account, per-name ≤ 1%, per-cluster ≤ 2%, ≤ 15 open, sizing is
   flat-by-slots, and the kill rule stays at 20% drawdown or 9 months.
@@ -235,12 +238,12 @@ never `include=true`, not that a lone read reversed it.
 
 ## 7. Is any outcome record-segmenting?
 
-- **Under the recommendations (Q1 A, Q2 A): no.** Nothing moves `frame_version`, a prompt hash, a model or a
+- **Under the decision (Q1 A, Q2 A): no.** Nothing moves `frame_version`, a prompt hash, a model or a
   `model_mix` key. Follow-ups F1–F3 are not record-segmenting either: the page threshold, the capture flag and the
   grade wording are not in `frame_version` (`config_loader.frame_version` hashes `convexity_book`,
   `convexity_gate`, `convexity_exits` and `kill_rule`) and are not `model_mix` keys.
-- **Q1 C or Q2 B would be record-segmenting.** Under boundary B (#470) they land only at a first-Monday L1, deployed
-  the weekend before.
+- **Q1 C or Q2 B (not taken) would have been record-segmenting.** Kept for the record: under boundary B (#470)
+  they could land only at a first-Monday L1, deployed the weekend before.
   - **The next boundary is Mon 2027-01-04** (deploy 01-02/03), with drafts **#576** (backfill idle ceiling 5 → 8)
     and **#584** (#583 option A, exits on OPRA).
   - Each would first need its own frozen pre-registration and code, so 01-04 is realistic only if both are worded
@@ -264,30 +267,35 @@ never `include=true`, not that a lone read reversed it.
 - **The council is never backtested.** It is validated forward only (guardrail 6). Nothing here was compared with
   prices or outcomes, and nothing may be (prereg §8).
 
-## 9. Follow-ups (described, not made; each needs its own dated edit or PR)
+## 9. Follow-ups
 
-- **F1:** set `council.monthly_spend_page_usd.anthropic` back from 20 to 10 at the first January L1 (Mon 01-04). This
-  is a dated config edit, already on the docket.
-- **F2 (recommended):** set `council.repeat_probe.enabled` to false.
+- **F1 (already docketed, not part of this decision):** set `council.monthly_spend_page_usd.anthropic` back from 20
+  to 10 at the first January L1 (Mon 01-04). This is a dated config edit.
+- **F2 (PROPOSED, not decided; config untouched):** set `council.repeat_probe.enabled` to false.
   - The probe refuses every further session, but the L1 still writes one pack per strategist-reaching name (9 rows
     at #2501).
   - The flag is not in `frame_version` or `model_mix`, and the capture leaves prompt bytes unchanged, so the edit is
-    not record-segmenting. It can ride with F1.
+    not record-segmenting. CC recommends it ride with F1. It waits for its own word.
   - Keep the tables: the segment's packs and reads are the record.
-- **F3 (only if Q1 A):**
-  - The persistence paragraph in `scripts/ops/prompts/nightly_grade.md` (lines 54–61) gains one clause: a backfill
-    entered on `include=false` is reported beside the count as "entered `include=false`", not "reversed".
-  - STANDING_STATE's persistence-watch line gets the same wording.
-- **On the operator's word:** a dated "Look recorded" note under §10.12 in PREREG_COUNCIL_GATE_SEPARATION, as in
-  §10.11a's "Applied" line. STANDING_STATE then moves this entry from Staged to Rulings.
+- **F3 (APPLIED with this decision, Q1 A):**
+  - The persistence paragraph in `scripts/ops/prompts/nightly_grade.md` gains one clause: a backfill entered on
+    `include=false` is reported beside the count as "entered `include=false`", not "reversed".
+  - **Checked before the edit:** the grade prompt is not in any stamp. `frame_version` hashes config blocks only
+    (`config_loader.frame_version`). The `model_mix` prompt hashes cover the council strings only (`_COMMON`,
+    `ADVERSARY_SYSTEM` and `STRATEGIST_SYSTEM` in `council/agents.py`, hashed at `orchestrator.py:214`). The grade
+    prompt is read only by `scripts/ops/scheduled_review.sh` for the unattended review.
+  - STANDING_STATE's persistence-watch line, RDW #13's repair note and UUUU #20's book line now use the same label.
+    SMCI #16 had no "reversed" label there and is named in the watch line.
+- **Recorded with the word:** a dated "Look recorded" note under §10.12 in PREREG_COUNCIL_GATE_SEPARATION, as in
+  §10.11a's "Applied" line. The STANDING_STATE entry moves from Staged / pending to Rulings in force.
 
-## 10. Awaiting the operator's word
+## 10. Decision
 
-| # | Question | Options | Recommendation |
+| # | Question | Options | Decision (operator word 2026-12-21, "Sure, A makes sense") |
 |---|---|---|---|
 | 1 | RDW backfill `include=false` | A count the read, label the class "entered `include=false`" · B count it, keep "reversed" · C backfill requires `include=true` (rule, segmenting) | **A** |
 | 2 | Does a carry wait for the next L1's read? | A no; re-opens only via the persistence watch's trigger · B yes (rule, segmenting, own prereg) · C defer | **A** |
-| F2 | Switch the pack capture off | yes with F1 at 01-04 · leave on | **yes** |
+| F2 | Switch the pack capture off | yes with F1 at 01-04 · leave on | **Not decided** (CC recommends yes) |
 
 Per §10.12, pre-stated, and not for decision: Read 1 is not evaluable (no k-read look owed), and Read 2 is ≥ 80% (the
 lone-read fallback does not apply).
