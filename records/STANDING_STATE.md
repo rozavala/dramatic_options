@@ -338,7 +338,7 @@ The header's absence is itself a signal.
 
 ## Staged / pending (the operator's)
 - **PROPOSED, awaiting the operator's word: the §10.12 probe look** (`records/2026-12-22_probe_look_10_12_DRAFT.md`, draft PR
-  #TBD). Per §10.12, pre-stated: Read 1 is not evaluable (0 floor-contact names), so no k-read look is owed; Read 2 is
+  #589). Per §10.12, pre-stated: Read 1 is not evaluable (0 floor-contact names), so no k-read look is owed; Read 2 is
   100% (≥ 80%), so the lone-`include=false` fallback does not apply; the persistence trigger has not fired (2 of 5). The
   W51 figures reproduce. **Q1, RDW `include=false`:** RDW, SMCI #16 and UUUU #20 entered on `include=false` reads (the
   frozen pool allows it), so "reversed" is not a reversal for them. CC recommends A: count the read, and label the class
@@ -459,7 +459,7 @@ The header's absence is itself a signal.
 - **Fri 2026-12-18: segment DONE, look OWED** — the probe's 10th session ran (#2483, 60 repeats). Final (W51): 545 repeats,
   0 at/above MODERATE, 4 include=true (NTSK #2466), $9.74/$15. Read 1 not evaluable (0 floor-contact names; pre-stated, no
   trigger); Read 2 109 name-sessions, 100% include majority match (≥ 80%). **The one look (RDW `include=false`; whether a carry
-  waits for the next L1) has no record yet.** **12-22: a DRAFT of the look exists** (draft PR #TBD,
+  waits for the next L1) has no record yet.** **12-22: a DRAFT of the look exists** (draft PR #589,
   `records/2026-12-22_probe_look_10_12_DRAFT.md`; awaiting the operator's word; Staged / pending). The second floor-drought watch (§10.11a) counts from Mon 12-21 (10 sessions ~01-05).
 - **Weekend 2027-01-02/03 → Mon 2027-01-04 L1 (the next boundary B):** draft **#584** (#583 option A, exits on OPRA; operator word given, merge is the operator's; effective at the 01-04 09:00 ET L2), the model refresh (if ready), draft #576 (backfill idle
   ceiling 5 → 8; the operator's merge), and the anthropic page back to $10.
