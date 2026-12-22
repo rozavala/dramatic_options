@@ -354,6 +354,16 @@ The header's absence is itself a signal.
   fundamental-acceleration feed (closed 2026-07-01).
 
 ## Staged / pending (the operator's)
+- **Strategy review, PROPOSED (2026-12-22), awaiting the operator's word** (`records/2026-12-22_strategy_review_DRAFT.md`;
+  draft PR). It answers "how do we make money with the strategy". It **brings forward** the 2027-03-02 posture review
+  (PREREG_THEMATIC_CONVEXITY §6 amendment 2026-07-02) and does not replace it unless the operator says so. The D = 03-02
+  trigger as worded fires only on zero entries ever, so it will not fire by itself. Headlines at the 12-21 L2 marks:
+  nothing has closed in any book; no position anywhere at ≥ 10× (best 5.19×); the shadow and gate-off 3A books hold
+  the same 45 name-directions (gate pass rate 99.4% in December); the drawdown leg is 14.3% and decay is about $450–560
+  a month, so the 20% halt is about 1–2 months out. Proposed for the operator: (1) let the halt trip and pre-state that
+  a re-anchor needs a 10× close in some book; (2) #576 as chosen, nothing faster now; (3) the council stays
+  must-be-convinced; (4) a pre-stated stand-down standard; (5) one combined review at the Mon 2027-03-01 boundary, or at
+  the trip. Nothing is in force and no code, config, prompt or frozen number changes.
 - **Profit program (operator word 2026-11-03; `records/2026-11-03_profit_program_DRAFTS.md`; merged as
   rozavala/dramatic_options#411, DEV deploy green 11-03; D3 step 2 follows on the same branch):** D0 execution ledger, D4 IV history (+ nightly `iv_term_snapshot`),
   D3b falsifier ledger (CC-encoded specs; **operator 2026-11-06:** bnpl_payments dropped as unreadable — KLAR has no XBRL quarterlies — and KKR's alt_capital kept as written, noted that GAAP `Revenues` includes investment income; FIG, STUB, NTSK still to confirm; the first read, FIG, has a correction note, #429) are telemetry; **D1 ranked backfill is
