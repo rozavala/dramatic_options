@@ -370,6 +370,16 @@ The header's absence is itself a signal.
   on the 11-01 Sunday read** — the in-band read did not hold. Returns only on a fresh operator word and a mid-session read.
 - **HL / AG / PAAS (silver_deficit; HL above floor 10-26 #1816, AG above floor 10-29 #1867, both cancelled unfilled
   before carry-over):** all three went dormant at the 11-01 L0 (last seen 09-20); they return only if re-surfaced.
+- **Calibration v3, cell 1 (puts and the payoff cap), PROPOSED 2026-12-22, reworked the same day after an independent
+  review; to be frozen by the operator's word after review, once #590 has merged** (`records/2026-12-22_calibration_v3_put_cell_DRAFT.md`;
+  draft PR #591; #460; strategy review Decision 6, option D, on #590; the older copy of this cell is in draft #476). No date
+  deadline: the harness reads no book data. The Monte-Carlo harness cannot settle Decision 6's A vs B whole: B (a lower take)
+  is description only, and the question goes to a proposed peak-mark telemetry follow-up; for A, a strike just clearing
+  strike ÷ premium > 10 still cannot take before the 21-DTE stop. Frozen if approved: Rule P (11-10, unchanged bar);
+  Question 1 (a further-out strike vs the 25% target at σ 65%; a strike-only draft only if better by ≥ 2 pp everywhere);
+  Question 2 (a refusal tripwire at σ 80%, i.e. option C for such names, expected not to fire); 100,000 paths, 95%
+  intervals, UNRESOLVED, two friction columns. A fired question earns a DRAFT only (first-Monday boundary, 02-01 at the
+  earliest; `frame_version` moves). Most likely end state: D stands. Not frozen; nothing in force.
 
 ## Shared hosts (DEV + PROD also run Real Options and alpha_options)
 - Our L0/L1/L2 start as `python -u -m orchestrator` (#312): Real Options' `pkill -9 -f orchestrator.py` SIGKILLed
@@ -462,6 +472,9 @@ The header's absence is itself a signal.
   revenue growth +26.7% vs the < +20% falsifier, NOT falsified.
 - **Fri 2026-12-25 (a market holiday) / Mon 12-28:** real-book PL (Jan-27 C40) reaches 21 DTE; its mark (0.035 at 12-11) is under `min_close_bid`, so the
   designed path is an orphaned tag (#444/#564), not a close.
+- **After review, once #590 merges (operator): the freeze word on calibration v3's put cell** (PROPOSED; draft PR #591;
+  `records/2026-12-22_calibration_v3_put_cell_DRAFT.md`; #460, #590 Decision 6). No date deadline (the harness reads no
+  book data). After the word: the block is committed to PREREG_CONVEXITY_CALIBRATION §4, then the v3 code and one run.
 - **Before Sat 2026-12-05:** the #456 probe code merged default-off (§10.12), with the anthropic page at $20.
 - **Mon 2026-12-07:** boundary B; `council.repeat_probe` switched on with the first L1 (§10.12 segment, 10 sessions).
 - **Fri 2026-12-18: segment DONE; look DONE 2026-12-21** — the probe's 10th session ran (#2483, 60 repeats). Final (W51): 545 repeats,
