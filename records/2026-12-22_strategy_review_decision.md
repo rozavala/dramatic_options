@@ -1,10 +1,32 @@
-# 2026-12-22 — Strategy review: how this strategy makes money, where each book stands, and what to decide (DRAFT)
+# 2026-12-22 — Strategy review: how this strategy makes money, where each book stands, and what was decided (decision)
 
-**Status: DRAFT, PROPOSED, for the operator's decision. Nothing here is in force.** The operator asked "how do we make
-money with the strategy" and approved a strategy review drafted as a record. It **brings forward** the posture review
-dated D = 2027-03-02 (PREREG_THEMATIC_CONVEXITY §6 amendment 2026-07-02); it does not replace it unless the operator
-says so. No code, config, prompt, gate or frozen number changes with this record. Every decision below is the
-operator's; each has one recommendation.
+**Status: DECIDED 2026-12-22 (US-Eastern; operator word "Sure, let's follow your recommendations", on draft PR #590): all six recommendations
+adopted as written.** The word answered the session lead's question "record all six as your decisions on #590". It was
+relayed to CC through the session lead; this record did not hear it directly. Drafted the same day as
+`records/2026-12-22_strategy_review_DRAFT.md` and renamed to `_decision` on the word (precedent: #589, the §10.12 look).
+
+The operator asked "how do we make money with the strategy" and approved a strategy review drafted as a record. This
+record **brings forward** the posture review dated D = 2027-03-02 (PREREG_THEMATIC_CONVEXITY §6 amendment
+2026-07-02). Under Decision 5 the posture review is held as one combined review at Mon 2027-03-01, or at the halt trip
+if that comes first.
+
+**What the decisions change:** dated text notes only:
+- PREREG_THEMATIC_CONVEXITY §6, "Strategy-review decisions" (Decisions 1, 4 and 5);
+- §6a, "Payoff-cap reading note" (Decision 6);
+- STANDING_STATE (rulings in force and the docket).
+
+**What they do not change:** no code, config, prompt, gate, threshold, frozen number or stamp. `frame_version` and
+`model_mix` do not move, so nothing is record-segmenting. #576 stays as drafted, for 01-04.
+
+**The six decisions:**
+1. **Halt:** let it trip; a re-anchor needs a 10× close in some book; the review falls at the next Monday boundary
+   after a trip.
+2. **Backfill:** #576 as chosen, no faster; revisit after 02-26.
+3. **Council:** role unchanged.
+4. **Stand-down rule:** adopted.
+5. **Posture review:** combined review at 03-01, or at the trip.
+6. **Capped puts:** D, with A vs B routed to calibration v3's put cell, which is to be frozen by the operator's
+   separate word.
 
 **Data:** DEV's live DB opened read-only (`?mode=ro`), latest run #2503 (L2, 2026-12-21 21:30 UTC); the marks are that
 L2's, on the **indicative** feed. Spot and contract IV for the decay estimate come from the nightly term record
@@ -65,25 +87,25 @@ end at 2–4×. Without any tenbaggers, the arithmetic needs about one position 
 the shadow book, 19 in 3A, 25 in 3B) close at the 21-day time-stop, at the mark. Real PL has no sellable bid, so it is
 left open and settles at expiry on 01-15.
 
-**The decisions, and the one recommendation on each:**
+**The decisions (DECIDED 2026-12-22: each recommendation adopted as written):**
 
-| # | Decision | When | Recommendation |
+| # | Decision | When | Decided (the recommendation, adopted) |
 |---|---|---|---|
 | 1 | **What happens when the 20% halt trips** | **Now** (before it trips) | Let it trip as written. Say now that a re-anchor needs evidence of the tail (a 10× close in some book), not the calendar and not a decay-driven trip. Hold the review at the next Monday boundary after the trip. |
 | 2 | **Backfill pace beyond #576** | **Now:** no change. After the 02-26 batch: revisit | Let #576 land on 01-04 as already chosen (ceiling 8, 1 a week). Do not go faster now: more entries spend the $566 faster and cannot bring any evidence date forward. |
 | 3 | **The council's role** | After the January–February batches; no change now | Keep "must be convinced". Do not move to veto-only, and do not add a new lower-floor sleeve: the backfill already is that sleeve. A veto-only real book would be roughly the shadow book, which is already measured at no cost. |
 | 4 | **What would justify stopping** | **Now** (pre-stated, before the evidence) | Adopt one stand-down standard, read at the review: the real book has tripped, the shadow book has ≥ 30 resolved positions, no position in any book has closed at ≥ 10×, and the shadow book's resolved positions return under 1.0× pooled. If all four hold, the recommendation at that review is to stand down new real entries. The null books keep running. |
 | 5 | **The 2027-03-02 posture review** | Now | Hold one combined review at the **Mon 2027-03-01 boundary**, or at the trip if that comes first. As worded, the D = 03-02 trigger fires only if the real book has never had an entry, so it will not fire by itself. |
-| 6 | **Payoff cap: contracts that cannot reach the profit-take** | **Now:** route it, and settle it before the 12-28 put results can sway it | **D: leave as is for now.** Do not add an eligibility rule, lower the profit-take or ban puts yet. Score bounded positions as their own class (read-time only), and settle A vs B in calibration v3's put cell (#460), frozen blind before 12-28. Cost: the real book keeps taking puts worth 2–5× at best. But rule A would have refused 6 of the 8 shadow puts now above cost, the only segment that has held value. |
+| 6 | **Payoff cap: contracts that cannot reach the profit-take** | **Now:** route it, and settle it before the 12-28 put results can sway it | **D: leave as is for now.** Do not add an eligibility rule, lower the profit-take or ban puts yet. Score bounded positions as their own class (read-time only), and settle A vs B in calibration v3's put cell (#460 / draft #476), **to be frozen by the operator's separate word** (intended before 12-28). Cost: the real book keeps taking puts worth 2–5× at best. But rule A would have refused 6 of the 8 shadow puts now above cost, the only segment that has held value. |
 
 **Doing nothing until January.** No entry is possible before 01-04 anyway (the backfill is off). The January batch
 in the comparison books **resolves on Mon 12-28, not 01-15**, because the null books close at the 21-day time-stop
 at the mark. Its realized numbers will be close to today's marks (about 0.48× pooled in the shadow book), so waiting
-adds little new information. Decisions 1, 4, 5 and 6 should be stated before that batch lands. Decisions 2 and 3 can
+adds little new information. Decisions 1, 4, 5 and 6 were stated on 12-22, before that batch lands. Decisions 2 and 3 can
 wait for 02-26, when the shadow and 3A books reach ≥ 30 resolved positions each.
 
 **What real money needs:** unchanged. T4 needs ≥ 5 resolved real positions across ≥ 2 exit paths; at the earliest
-that is about 2027-06-25. This record does not recommend anything sooner.
+that is about 2027-06-25. Nothing here brings it sooner.
 
 ---
 
@@ -367,7 +389,7 @@ Two notes apply to everything below:
   (PREREG_COUNCIL_GATE_SEPARATION §7, §10.11). Rewording a prompt so that verdicts pass is not acceptable under any
   option.
 
-### Decision 1: the drawdown halt (decide now)
+### Decision 1: the drawdown halt (decided now)
 
 **What a trip does (§6 and the 11-12 conformance notes):**
 - it halts new real-book entries and the council;
@@ -384,11 +406,11 @@ Two notes apply to everything below:
 | Option | What changes in the record | Buys | Costs | How we would know it worked |
 |---|---|---|---|---|
 | **1a. Let it trip; decide at the trip** | nothing now | nothing to write today | the review is made cold, after the evidence, which is the HARKing risk the project guards against | – |
-| **1b. Let it trip; pre-state the review now (recommended)** | a dated note under PREREG_THEMATIC_CONVEXITY §6 (records only, no stamp, not record-segmenting) | the trip works as the designed stop; the re-anchor test is fixed before the outcome is known | none in money; the book stays halted until evidence or a recovery | a re-anchor, if any, cites a 10× close; none happens on decay alone |
+| **1b. Let it trip; pre-state the review now (CHOSEN)** | a dated note under PREREG_THEMATIC_CONVEXITY §6 (records only, no stamp, not record-segmenting) | the trip works as the designed stop; the re-anchor test is fixed before the outcome is known | none in money; the book stays halted until evidence or a recovery | a re-anchor, if any, cites a 10× close; none happens on decay alone |
 | 1c. Pre-authorize a re-anchor at the next boundary after a trip | a dated `drawdown_reanchored_on` write; `frame_version` move | keeps entries flowing | another $2,000 of loss budget per re-anchor, with no new evidence; it turns the halt into a speed bump | – |
 | 1d. Change 20% | a frozen §6 number | – | not allowed: "never to rescue a specific position" | – |
 
-**Recommendation: 1b.** The pre-stated text:
+**Decided 2026-12-22: 1b** (the recommendation). **Considered, not taken:** 1a, 1c, 1d. The pre-stated text (now in PREREG_THEMATIC_CONVEXITY §6):
 - the review falls at the first Monday boundary after a trip;
 - it re-anchors the drawdown leg only if some book has closed a position at the ≥ 10× profit-take;
 - a decay-driven trip with no such close leaves the real book halted while the null books keep measuring.
@@ -397,47 +419,47 @@ Why: the arithmetic in §5 depends on exactly that event, and nothing else is ev
 leg** binds 2027-04-01 in any case, because no real close above cost is reachable before then. Fold it into the same
 review rather than re-anchoring it separately.
 
-### Decision 2: backfill pace and ceiling beyond #576 (decide now: no change)
+### Decision 2: backfill pace and ceiling beyond #576 (decided now: no change)
 
 #576 is the operator's choice of 12-08/09 (option B). From 01-04 it raises the trigger ceiling from 5 to 8 committed
 slots and keeps 1 entry a week. It turns off once 9 are held.
 
 | Option | Record | Buys | Costs | Would know |
 |---|---|---|---|---|
-| **2a. #576 as chosen (recommended)** | already drafted: PREREG §5 amendment 2026-12-09, `frame-47b9101d0e23` at 01-04 | up to about 4 entries before the halt likely trips | ≈ $835 premium each, plus $40–$140 a month of decay each | entries resolve from mid-May 2027 |
+| **2a. #576 as chosen (CHOSEN)** | already drafted: PREREG §5 amendment 2026-12-09, `frame-47b9101d0e23` at 01-04 | up to about 4 entries before the halt likely trips | ≈ $835 premium each, plus $40–$140 a month of decay each | entries resolve from mid-May 2027 |
 | 2b. `per_week` 2 and a ceiling of 12–14 (up to the frozen 15 slots) | another §5 amendment and `frame_version` move: 02-01 at the earliest | more shots | the **10% book cap binds first, at about 12 positions** ($5,010 committed + 6 × $835). It spends the $566 to the halt sooner, so it mainly brings the halt forward. It moves no evidence date: nothing entered now resolves before mid-May | – |
 | 2c. Withdraw #576 | close the draft | slower decay | the book stays at 6 | – |
 
-**Recommendation: 2a. Revisit pace only at the post-02-26 review**, and only if Decision 1's tail test has been met.
+**Decided 2026-12-22: 2a** (the recommendation). **Considered, not taken:** 2b, 2c. **Revisit pace only at the post-02-26 review**, and only if Decision 1's tail test has been met.
 More entries do not create evidence faster: a 6–12-month position resolves on its own clock. While the halt is
 $566 away, they mostly bring the halt forward.
 
-### Decision 3: the council's role (no change now; decide after the January–February batches)
+### Decision 3: the council's role (no change now; revisit after the January–February batches)
 
 | Option | Record | Buys | Costs | Would know |
 |---|---|---|---|---|
-| **3a. Must be convinced (today; recommended)** | none | keeps the one forward test of council judgment clean | few entries; the backfill supplies them | a MODERATE+ cohort resolves vs the shadow book |
+| **3a. Must be convinced (today; CHOSEN)** | none | keeps the one forward test of council judgment clean | few entries; the backfill supplies them | a MODERATE+ cohort resolves vs the shadow book |
 | 3b. Veto-only on gate-passing names (enter unless the council says fad or NEUTRAL) | a PREREG_THEMATIC_CONVEXITY §2 and §5 amendment plus an entry-path change; `frame_version` and `model_mix` move; 02-01 at the earliest | many more entries (25 expressible, 18 under the cap on the 12-20 probe) | the real book becomes roughly the shadow book: −26% at marks, no position at ≥ 5×, and the gate is not selecting. That costs real paper P&L to measure what the shadow book measures for free. It also runs into the halt within weeks | real − shadow ≈ 0 |
 | 3c. A labelled lower-floor sleeve | a new origin; `frame_version` move | – | it **already exists**: the backfill is the labelled LOW+/structural sleeve (`origin = backfill`, scored apart, with a pre-stated stop) | – |
 
-**Recommendation: 3a.** On today's record the verdicts carry no measurable information either way (LOW ≈ NEUTRAL
+**Decided 2026-12-22: 3a** (the recommendation). **Considered, not taken:** 3b, 3c. Revisit after the January–February batches. On today's record the verdicts carry no measurable information either way (LOW ≈ NEUTRAL
 within direction). Loosening the council would therefore not add a better selector. It would add the shadow book's
 results to the real book. The second floor-drought look (§10.11a) is pinned for about 01-05 and should be read as
 "upstream", like the first: the slate is thin and the verdicts are stable at LOW (§10.12). Re-open the role question
 only once a MODERATE+ cohort or the #457 gate read gives a selector worth trusting.
 
-### Decision 4: what would justify stopping (decide now, pre-stated)
+### Decision 4: what would justify stopping (decided now, pre-stated)
 
 The graveyard's standard is a rule fixed before the evidence, read mechanically, with "null ≈ signal" as a valid
 result. §7 adds: "a bad run is not disproof until the kill rule actually trips."
 
-**Proposed standard**, read at the review after the trip:
+**Decided 2026-12-22: the standard as worded** (now in PREREG_THEMATIC_CONVEXITY §6). **Considered, not taken:** no pre-stated standard (deciding at the review, after the evidence). Read at the review after the trip:
 1. the real book has tripped (either leg);
 2. the shadow book has ≥ 30 resolved positions (about 02-26);
 3. no position in any book (real, shadow, 3A, 3B) has closed at the ≥ 10× profit-take;
 4. the shadow book's resolved positions return under 1.0× pooled (the break-even line, not a new number).
 
-If all four hold, the review's recommendation is to **stand down new real entries**. That is the "stand down" branch
+If all four hold, the review **stands down new real entries**. That is the "stand down" branch
 the §6 posture review already names. In practice:
 - the null books keep running, because their later, longer-dated cohorts resolve through 2027;
 - the council stays off (no spend);
@@ -457,12 +479,12 @@ As worded (§6 amendment 2026-07-02), D = 2027-03-02 triggers a mandatory review
 entries ever** by D". It has had entries, so the trigger will not fire by itself, and STANDING_STATE's docket does not
 list it.
 
-**Recommendation:** by the operator's word, hold one combined review at the **Mon 2027-03-01 boundary** (after the
+**Decided 2026-12-22** (the recommendation; now in PREREG_THEMATIC_CONVEXITY §6 and the STANDING_STATE docket): hold one combined review at the **Mon 2027-03-01 boundary** (after the
 02-26 batch), or at the halt if that comes first. It reads Decisions 1 and 4 as pre-stated, together with the #457
 gate read (about 01-17) and the second floor-drought look (about 01-05). This record brings that review forward; it
 does not replace it.
 
-### Decision 6: payoff cap, for contracts that cannot reach the profit-take (decide now, as routing)
+### Decision 6: payoff cap, for contracts that cannot reach the profit-take (decided now, as routing)
 
 **The finding.** The profit-take fires when the mark reaches 10× the entry premium (§6a). Two kinds of position have a
 bounded value:
@@ -551,11 +573,14 @@ cap", "capped", "strike/premium", "thesis-as-direction" and bearish structure ru
 | **A. Eligibility rule:** a contract is eligible only if its maximum multiple (strike ÷ premium for a put, width ÷ debit for a vertical) is ≥ the profit-take multiple (10×) | a §3/structure amendment (a new `convexity_gate` key, so `frame_version` moves); applies in `select_structure`, so the shadow, 3A and 3B books change identically and the contrasts stay paired; record-segmenting | every new position can, in principle, be a tenbagger; bear theses move further OTM (39 of 46 names clear at 40% OTM) or get no structure | of the six real entries it would have **refused FLNC, RDW and UUUU** (all three puts; the calls pass). It would have refused **6 of the 8 shadow puts now above cost** (SMR 2.92×, NNE 2.60×, CC 2.22×, SMCI 1.45×, AG 1.44×, STUB 1.21×), the only segment holding value in this regime. Further-OTM puts have a lower hit rate. It also bites the inert verticals. Landing: **2027-01-04 only if pre-registered, coded and merged by the 01-02/03 weekend** (unrealistic over the holidays with #576 and #584 already riding it), **otherwise 2027-02-01** | put entries after the boundary show caps ≥ 10× |
 | B. A lower profit-take for bounded structures (for example a fraction of the cap) | a §6a frozen-exit change; record-segmenting | bounded winners get realized instead of riding to the time-stop | it changes a frozen number with the marks in view: a lower take would book SMR, NNE and CC now, which is the "rescue a specific position" the frozen text forbids. Picking the fraction is a new free number | – |
 | C. No bearish entries | a mandate change (§1 names "put/bear structures for rollovers") | removes the class | it drops half the strategy's stated expression and, in this regime, the half that has held value. It is a direction ban decided on in-sample results | – |
-| **D. Leave as is** (recommended for now) | a dated reading note only: bounded positions are reported as their own class at read time (no stamp) | keeps the record continuous; the put sleeve is measured on the payoff shape it really has (2–3× winners at a higher hit rate) | the real book keeps taking puts that cannot be tenbaggers (58% of its cost today). Their break-even is about one in three at 3×, not one in ten at 10×. They can still reset the dry clock by a time-stop above cost | the bounded class's realized multiples and hit rate are read separately at each batch |
+| **D. Leave as is** (CHOSEN, for now) | a dated reading note only: bounded positions are reported as their own class at read time (no stamp) | keeps the record continuous; the put sleeve is measured on the payoff shape it really has (2–3× winners at a higher hit rate) | the real book keeps taking puts that cannot be tenbaggers (58% of its cost today). Their break-even is about one in three at 3×, not one in ten at 10×. They can still reset the dry clock by a time-stop above cost | the bounded class's realized multiples and hit rate are read separately at each batch |
 
-**Recommendation: D for now, decided now.** Route A vs B to calibration v3's put cell (#460). Freeze that cell blind,
-**before the 12-28 batch lands**, with its pre-stated trigger, so the choice rests on a payoff model and not on how
-SMR, NNE and CC realize that week. Draft A as a pre-registration only if v3's trigger fires; it would then land at the
+**Decided 2026-12-22: D for now** (the recommendation; a reading note in PREREG_THEMATIC_CONVEXITY §6a).
+**Considered, not taken:** A, B, C. The condition is that A vs B is routed to calibration v3's put cell (#460;
+`records/2026-11-10_calibration_v3_amendment_DRAFT.md` in draft PR #476). That cell is **to be frozen by the operator's
+separate word**, and the operator intends it before the 12-28 batch lands; a separate draft PR is being prepared. It
+is **not frozen by this record.** The aim is that the choice rests on a payoff model and not on how SMR, NNE and CC
+realize that week. Draft A as a pre-registration only if v3's trigger fires; it would then land at the
 next first-Monday boundary.
 
 Cost of D:
@@ -564,17 +589,17 @@ Cost of D:
 - So the case for A is arithmetic, not evidence. It should not be decided on the very batch that would make it look
   right or wrong.
 
-### Decide now vs decide after 01-15
+### Decided now vs left for after 01-15
 
-- **Now (before the 12-28 batch lands):**
+- **Decided 2026-12-22 (before the 12-28 batch lands):**
   - Decision 1 (1b, the pre-stated re-anchor test);
   - Decision 4 (the stand-down standard);
   - Decision 5 (one combined review at 03-01 or at the trip);
-  - Decision 6 (D, with the A/B question routed to a blind, frozen v3 put cell before 12-28);
+  - Decision 6 (D, with the A/B question routed to the v3 put cell, to be frozen by the operator's separate word);
   - confirm Decision 2a (#576 as chosen).
 
-  None of these is record-segmenting. Decisions 1, 4, 5 and 6 are dated notes in PREREG_THEMATIC_CONVEXITY §6 and a
-  STANDING_STATE docket line.
+  None of these is record-segmenting. Decisions 1, 4 and 5 are a dated note in PREREG_THEMATIC_CONVEXITY §6, and
+  Decision 6 is a dated reading note in §6a. Each is also a STANDING_STATE ruling, and Decision 5 is a docket line.
 - **After 01-15, and mostly after 02-26:**
   - Decision 3 (the council's role);
   - any backfill change beyond #576;
@@ -609,7 +634,23 @@ Cost of D:
 
 ## 10. Decision
 
-*(Left blank for the operator's word: Decisions 1–6, each "as recommended", an alternative, or "not now".)*
+**DECIDED 2026-12-22 (US-Eastern).** The operator's word was "Sure, let's follow your recommendations", relayed by the session lead. It answered the
+question "record all six as your decisions on #590".
+
+| # | Decision | Chosen | Considered, not taken |
+|---|---|---|---|
+| 1 | The drawdown halt | **1b**: let it trip. A re-anchor of the drawdown leg needs a close at the ≥ 10× profit-take in some book (real, shadow, 3A or 3B), not a date and not a decay-driven trip. The review falls at the first Monday boundary after a trip. The dry leg is read at the same review | 1a, 1c, 1d |
+| 2 | Backfill pace | **2a**: #576 lands on 01-04 as chosen (ceiling 8, 1 a week), and no faster. Revisit after 02-26 | 2b, 2c |
+| 3 | Council role | **3a**: unchanged (must be convinced). Revisit after the January–February batches | 3b, 3c |
+| 4 | Stand-down rule | **As worded**: all four conditions (tripped; shadow ≥ 30 resolved; no ≥ 10× close in any book; shadow resolved pooled < 1.0×). If all four hold, the review stands down new real entries. The null books keep running, and the stand-down is reversible by the operator's dated word | no pre-stated rule |
+| 5 | Posture review | **One combined review** at Mon 2027-03-01, or at the halt trip if earlier. It brings forward the D = 2027-03-02 posture review | keeping 03-02 as worded (it would not trigger) |
+| 6 | Capped puts | **D**: leave as is. Bounded positions are read as their own class. A vs B is routed to calibration v3's put cell (#460 / draft #476), **to be frozen by the operator's separate word** (intended before 12-28) | A, B, C |
+
+No code, config, prompt, gate, threshold, frozen number or stamp changes, and `frame_version` and `model_mix` do not
+move. The dated text is in:
+- PREREG_THEMATIC_CONVEXITY §6 (Decisions 1, 4 and 5);
+- §6a (Decision 6);
+- `records/STANDING_STATE.md` (rulings in force, header and docket).
 
 ---
 
