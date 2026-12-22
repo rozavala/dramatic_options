@@ -407,6 +407,32 @@ the waiting posture itself had no pre-registered falsifier (found 2026-07-01,
 >   drawdown from that date (closes before it are excluded). Writing either key moves `frame_version`: the
 >   post-review book is a new regime. Two keys, so that reviewing one leg leaves the other leg's history intact.
 
+> **Strategy-review decisions (dated note 2026-12-22 US-Eastern, operator word "Sure, let's follow your recommendations" on #590, relayed by the session
+> lead; `records/2026-12-22_strategy_review_decision.md`). Text only. No threshold, frozen number, config key or stamp
+> changes, and `frame_version` does not move.**
+> - **The drawdown halt (Decision 1):** a trip of the drawdown leg works as written above. The review falls at the next
+>   first-Monday boundary (#470) after the trip.
+>   - It writes `drawdown_reanchored_on` only if some book (real, shadow, 3A or 3B) has closed a position at the ≥ 10×
+>     profit-take (§6a). A date alone is not grounds, and neither is a trip driven by time decay.
+>   - Without such a close, the real book stays halted (no new entries, no council). The null books keep booking. A
+>     mark recovery under 20% or a real close above cost still releases it as worded.
+>   - The dry leg (binding 2027-04-01) is read at the same review.
+> - **The stand-down rule (Decision 4), read at the review after a trip.** If all four hold, the review stands down
+>   new real entries; this is the "stand down" branch named in the posture-review amendment above:
+>   1. the real book has tripped (either leg);
+>   2. the shadow book has ≥ 30 resolved positions;
+>   3. no position in any book has closed at the ≥ 10× profit-take;
+>   4. the shadow book's resolved positions return under 1.0× pooled, the break-even line (no new number).
+>
+>   The null books keep running, and the council stays halted. The stand-down is reversible by the operator's dated
+>   word.
+> - **The posture review (Decision 5):** one combined review at **Mon 2027-03-01** (the first-Monday boundary after the
+>   2027-02-26 null-book batch), or at the halt trip if that comes first.
+>   - It brings forward the D = 2027-03-02 review, whose trigger ("zero entries ever") is no longer met, so it would not
+>     fire by itself. The 2026-07-02 amendment's text above is left as written.
+>   - It reads the Decision 1 and Decision 4 tests, the #457 gate read (about 2027-01-17) and the second floor-drought
+>     look (PREREG_COUNCIL_GATE_SEPARATION §10.11a).
+
 ## 6a. Exit rules (frozen) — the L2 reflex, deterministic, no LLM
 
 Open positions are marked to the current option mid each cycle and exited by **deterministic,
@@ -437,6 +463,22 @@ calibration showed it cuts P(total loss) ~72%→56% vs hold, by salvaging theta 
 *Caveat acknowledged:* GBM has no jumps, so the real catalyst-driven tail is fatter than modeled
 — which only strengthens the case against an eager cap. This is a calibration of **structure**,
 not an edge claim (the §1 walls hold). `config.json:convexity_exits.profit_take_multiple = 10.0`.
+
+> **Payoff-cap reading note (dated 2026-12-22 US-Eastern, operator word "Sure, let's follow your recommendations" on #590, relayed by the session lead;
+> `records/2026-12-22_strategy_review_decision.md`, Decision 6, option D). Text only. The exits, the profit-take
+> multiple, structure selection and every frozen number are unchanged.**
+> - A position whose value is bounded cannot reach the 10× profit-take when its bound divided by its premium is under
+>   10:
+>   - a long put is worth at most its strike;
+>   - a debit vertical is worth at most its width.
+> - Such a position leaves only by the 21-DTE time-stop or at expiry. On 2026-12-21 this applied to all three real
+>   puts (FLNC 5.0×, RDW 6.3×, UUUU 5.3×; 58% of the real book's cost) and to 11 of 18 shadow puts.
+> - Reads report these bounded positions as their own class, a read-time label with no stamp.
+> - The choice between an eligibility rule (maximum multiple ≥ the profit-take) and a lower profit-take for bounded
+>   structures is **routed to calibration v3's put cell** (#460; `records/2026-11-10_calibration_v3_amendment_DRAFT.md`
+>   in draft PR #476). That cell is **to be frozen by the operator's separate word** (intended before the 2026-12-28
+>   batch); this note does not freeze it. A rule is drafted only if that cell's pre-stated trigger fires. It would be a
+>   structure amendment that lands on a first-Monday boundary.
 
 ## 7. Forward measurement — calibration, not a pass-gate
 

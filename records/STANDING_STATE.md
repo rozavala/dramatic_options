@@ -1,6 +1,6 @@
 # STANDING STATE — the relay sync header
 
-**as_of: 2026-12-20T15:30Z · supersedes: 2026-12-13T15:30Z · **Sunday W51** (`records/2026-12-20_sunday_w51.md`): **the §10.12 probe CLOSED 10/10 (12-07 → 12-18): 545 repeats over 109 name-sessions, 0 at/above MODERATE, 4 include=true (NTSK #2466), $9.74/$15 — Read 1 NOT EVALUABLE (0 floor-contact names; pre-stated, no trigger), Read 2 100% include majority match (≥ 80%: the lone-include=false fallback does not apply); the look DECIDED 2026-12-21 (operator word "Sure, A makes sense", #589): Q1 A, include=false backfills (RDW/SMCI/UUUU) are 'entered include=false' beside the persistence count, not 'reversed'; Q2 A, a carry does not wait for the next L1** · the stamp freeze ended 12-18; the second floor-drought watch runs from Mon 12-21 (10 sessions ~01-05) · no entry all week (backfill off on 'peak 6 > 5'; #580, draft #576) · drawdown leg ~11.9% at the 12-18 21:30 L2 (halt 20%) · operator words cited from PRs: PROD promoted 12-14 (#579, inert, `4adb9a0`); #583 option A (12-17) + option (a)/no age bound (12-19) in draft #584 for the 01-02/03 weekend · IRDM delisted 12-17 (Form 25-NSE; Iridium acquired by Rocket Lab) and **removed 2026-12-21** (operator word, PR #587 merged 12-22; `records/2026-12-19_irdm_removal.md`; universe 48 from the Tue 12-22 L1; #586 null legs) · L0 #2486: 8 dormant as forecast incl. held RDW's lineage; NNE/CCJ/FIG re-surfaced, CF NEW bearish lineage; active 31 · expressible **25 of 49** on the Sunday probe (18 under the cap; Aug-27 newly listed on BWXT/FLNC/FLY/RDW/SMR/TGB/UEC) · miss sweep #14 universe 25/25, market 31/28 · no pin expired · bench 0 fit (TEM $1,235) · thesis-as-direction 44 → **62** · DEV `42be273` = main · PROD 1 records PR behind, inert. Rulings: on top of the 12-08 set, #583 A (merge-gated) and the §10.12 look A/A (12-21).**
+**as_of: 2026-12-20T15:30Z · supersedes: 2026-12-13T15:30Z · **Sunday W51** (`records/2026-12-20_sunday_w51.md`): **the §10.12 probe CLOSED 10/10 (12-07 → 12-18): 545 repeats over 109 name-sessions, 0 at/above MODERATE, 4 include=true (NTSK #2466), $9.74/$15 — Read 1 NOT EVALUABLE (0 floor-contact names; pre-stated, no trigger), Read 2 100% include majority match (≥ 80%: the lone-include=false fallback does not apply); the look DECIDED 2026-12-21 (operator word "Sure, A makes sense", #589): Q1 A, include=false backfills (RDW/SMCI/UUUU) are 'entered include=false' beside the persistence count, not 'reversed'; Q2 A, a carry does not wait for the next L1** · the stamp freeze ended 12-18; the second floor-drought watch runs from Mon 12-21 (10 sessions ~01-05) · no entry all week (backfill off on 'peak 6 > 5'; #580, draft #576) · drawdown leg ~11.9% at the 12-18 21:30 L2 (halt 20%) · operator words cited from PRs: PROD promoted 12-14 (#579, inert, `4adb9a0`); #583 option A (12-17) + option (a)/no age bound (12-19) in draft #584 for the 01-02/03 weekend · IRDM delisted 12-17 (Form 25-NSE; Iridium acquired by Rocket Lab) and **removed 2026-12-21** (operator word, PR #587 merged 12-22; `records/2026-12-19_irdm_removal.md`; universe 48 from the Tue 12-22 L1; #586 null legs) · L0 #2486: 8 dormant as forecast incl. held RDW's lineage; NNE/CCJ/FIG re-surfaced, CF NEW bearish lineage; active 31 · expressible **25 of 49** on the Sunday probe (18 under the cap; Aug-27 newly listed on BWXT/FLNC/FLY/RDW/SMR/TGB/UEC) · miss sweep #14 universe 25/25, market 31/28 · no pin expired · bench 0 fit (TEM $1,235) · thesis-as-direction 44 → **62** · DEV `42be273` = main · PROD 1 records PR behind, inert. Rulings: on top of the 12-08 set, #583 A (merge-gated), the §10.12 look A/A (12-21) and **the strategy review, all six adopted (12-22, #590): halt re-anchor needs a 10× close; stand-down rule; one combined review Mon 2027-03-01 or at the trip; capped puts D (A vs B to v3's put cell, to be frozen by a separate word); the first resolved batch is Mon 12-28**.**
 
 Maintained by CC; updated on every ruling, clock change, staged-PR change, or pending-act change.
 **Relay rule (both directions): a strategy question or advice arriving WITHOUT this header, or carrying an
@@ -8,6 +8,29 @@ Maintained by CC; updated on every ruling, clock change, staged-PR change, or pe
 The header's absence is itself a signal.
 
 ## Rulings in force
+- **Operator word 2026-12-22 ("Sure, let's follow your recommendations", on #590, answering "record all six as your decisions on #590"; relayed
+  to CC): the strategy review, all six recommendations adopted** (`records/2026-12-22_strategy_review_decision.md`;
+  PREREG_THEMATIC_CONVEXITY §6 "Strategy-review decisions" note and §6a "Payoff-cap reading note"). It brings forward
+  the 2027-03-02 posture review. **Text only:** no code, config, prompt, gate, frozen number or stamp change.
+  - **1, the halt:** let it trip. A `drawdown_reanchored_on` re-anchor needs a close at the ≥ 10× profit-take in some
+    book (real, shadow, 3A or 3B), not a date or a decay-driven trip. The review falls at the next first-Monday
+    boundary after a trip, and it reads the dry leg (binding 2027-04-01) too. At the 12-21 marks the drawdown leg is
+    14.3% ($566 to the halt), and decay of about $456–$560 a month puts a decay-only trip near 2027-01-27 (range
+    mid-January to late February).
+  - **2, the backfill:** #576 lands on 01-04 as chosen (ceiling 8, 1 a week), and no faster. Revisit after the 02-26
+    batch.
+  - **3, the council:** its role is unchanged (must be convinced). Revisit after the January–February batches.
+  - **4, the stand-down rule:** at the review after a trip, if (i) the real book has tripped, (ii) the shadow book has
+    ≥ 30 resolved positions, (iii) no position in any book has closed at ≥ 10×, and (iv) the shadow book's resolved
+    positions return under 1.0× pooled, the review stands down new real entries. The null books keep running, and the
+    stand-down is reversible by the operator's dated word.
+  - **5, the posture review:** one combined review at **Mon 2027-03-01**, or at the halt trip if earlier (docket). The
+    D = 03-02 trigger ("zero entries ever") would not fire by itself.
+  - **6, capped puts: option D.** A long put is worth at most its strike, so strike ÷ premium < 10 can never reach
+    the 10× profit-take. That applies to all three real puts (FLNC 5.0×, RDW 6.3×, UUUU 5.3×; 58% of cost) and to 11
+    of 18 shadow puts. Reads label bounded positions as their own class. The choice between an eligibility rule and a
+    lower take goes to calibration v3's put cell (#460 / draft #476), **to be frozen by the operator's separate word**
+    (intended before 12-28; a separate draft PR); it is not frozen here.
 - **Operator word 2026-12-21 ("Sure, A makes sense", on #589; relayed to CC): the §10.12 probe look, A on both
   questions** (`records/2026-12-22_probe_look_10_12_decision.md`; PREREG_COUNCIL_GATE_SEPARATION §10.12 "Look recorded" note). Per §10.12, pre-stated: Read 1
   not evaluable (0 floor-contact names; no k-read look owed); Read 2 100% (≥ 80%; the lone-`include=false` fallback
@@ -472,6 +495,18 @@ The header's absence is itself a signal.
 - **Weekend 2027-01-02/03 → Mon 2027-01-04 L1 (the next boundary B):** draft **#584** (#583 option A, exits on OPRA; operator word given, merge is the operator's; effective at the 01-04 09:00 ET L2), the model refresh (if ready), draft #576 (backfill idle
   ceiling 5 → 8; the operator's merge), and the anthropic page back to $10.
 - **January 2027 (first L1):** `council.monthly_spend_page_usd.anthropic` back to $10 (dated edit, §10.12).
+- **Mon 2026-12-28: the first resolved batch (not 01-15).** The null books' Jan-15 positions close at the 21-DTE
+  time-stop at the mark: 19 shadow positions (marks −52%; NNE 2.6×, CC 2.2× and SMCI put 1.45× above cost), the same
+  19 in 3A, and 25 in 3B (marks −95%). ATKR and IRDM stay open, unmarked (#586). Real PL has no sellable bid, is
+  orphaned, and settles at expiry on 01-15 (−$690; no dry-clock reset). Strategy review 12-22: read the capped puts as
+  their own class (Decision 6).
+- **Mon 2027-03-01 (or at the drawdown-halt trip if earlier): the combined posture review** (strategy review 12-22,
+  Decision 5; PREREG_THEMATIC_CONVEXITY §6 note). It brings forward the D = 2027-03-02 review. It reads:
+  - the Decision 1 re-anchor test (a 10× close in some book);
+  - the Decision 4 stand-down rule (the shadow book reaches ≥ 30 resolved positions at the 02-26 batch);
+  - the dry leg (binding 04-01);
+  - the #457 gate read (~01-17);
+  - the second floor-drought look (~01-05).
 
 ## Board & book
 - Box: DEV = main **`42be273` (#578; app restarted 2026-12-17 05:03:16 UTC)** = origin/main at W51. Merged in W51: #578 (W50 records)
