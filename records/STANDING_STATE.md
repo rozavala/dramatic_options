@@ -1,6 +1,6 @@
 # STANDING STATE — the relay sync header
 
-**as_of: 2026-12-20T15:30Z · supersedes: 2026-12-13T15:30Z · **Sunday W51** (`records/2026-12-20_sunday_w51.md`): **the §10.12 probe CLOSED 10/10 (12-07 → 12-18): 545 repeats over 109 name-sessions, 0 at/above MODERATE, 4 include=true (NTSK #2466), $9.74/$15 — Read 1 NOT EVALUABLE (0 floor-contact names; pre-stated, no trigger), Read 2 100% include majority match (≥ 80%: the lone-include=false fallback does not apply); the look record (RDW include=false, carry confirmation) is OWED** · the stamp freeze ended 12-18; the second floor-drought watch runs from Mon 12-21 (10 sessions ~01-05) · no entry all week (backfill off on 'peak 6 > 5'; #580, draft #576) · drawdown leg ~11.9% at the 12-18 21:30 L2 (halt 20%) · operator words cited from PRs: PROD promoted 12-14 (#579, inert, `4adb9a0`); #583 option A (12-17) + option (a)/no age bound (12-19) in draft #584 for the 01-02/03 weekend · IRDM delisted 12-17 (Form 25-NSE; Iridium acquired by Rocket Lab) and **removed 2026-12-21** (operator word, PR #587 merged 12-22; `records/2026-12-19_irdm_removal.md`; universe 48 from the Tue 12-22 L1; #586 null legs) · L0 #2486: 8 dormant as forecast incl. held RDW's lineage; NNE/CCJ/FIG re-surfaced, CF NEW bearish lineage; active 31 · expressible **25 of 49** on the Sunday probe (18 under the cap; Aug-27 newly listed on BWXT/FLNC/FLY/RDW/SMR/TGB/UEC) · miss sweep #14 universe 25/25, market 31/28 · no pin expired · bench 0 fit (TEM $1,235) · thesis-as-direction 44 → **62** · DEV `42be273` = main · PROD 1 records PR behind, inert. Rulings: on top of the 12-08 set, #583 A (merge-gated).**
+**as_of: 2026-12-20T15:30Z · supersedes: 2026-12-13T15:30Z · **Sunday W51** (`records/2026-12-20_sunday_w51.md`): **the §10.12 probe CLOSED 10/10 (12-07 → 12-18): 545 repeats over 109 name-sessions, 0 at/above MODERATE, 4 include=true (NTSK #2466), $9.74/$15 — Read 1 NOT EVALUABLE (0 floor-contact names; pre-stated, no trigger), Read 2 100% include majority match (≥ 80%: the lone-include=false fallback does not apply); the look DECIDED 2026-12-21 (operator word "Sure, A makes sense", #589): Q1 A, include=false backfills (RDW/SMCI/UUUU) are 'entered include=false' beside the persistence count, not 'reversed'; Q2 A, a carry does not wait for the next L1** · the stamp freeze ended 12-18; the second floor-drought watch runs from Mon 12-21 (10 sessions ~01-05) · no entry all week (backfill off on 'peak 6 > 5'; #580, draft #576) · drawdown leg ~11.9% at the 12-18 21:30 L2 (halt 20%) · operator words cited from PRs: PROD promoted 12-14 (#579, inert, `4adb9a0`); #583 option A (12-17) + option (a)/no age bound (12-19) in draft #584 for the 01-02/03 weekend · IRDM delisted 12-17 (Form 25-NSE; Iridium acquired by Rocket Lab) and **removed 2026-12-21** (operator word, PR #587 merged 12-22; `records/2026-12-19_irdm_removal.md`; universe 48 from the Tue 12-22 L1; #586 null legs) · L0 #2486: 8 dormant as forecast incl. held RDW's lineage; NNE/CCJ/FIG re-surfaced, CF NEW bearish lineage; active 31 · expressible **25 of 49** on the Sunday probe (18 under the cap; Aug-27 newly listed on BWXT/FLNC/FLY/RDW/SMR/TGB/UEC) · miss sweep #14 universe 25/25, market 31/28 · no pin expired · bench 0 fit (TEM $1,235) · thesis-as-direction 44 → **62** · DEV `42be273` = main · PROD 1 records PR behind, inert. Rulings: on top of the 12-08 set, #583 A (merge-gated) and the §10.12 look A/A (12-21).**
 
 Maintained by CC; updated on every ruling, clock change, staged-PR change, or pending-act change.
 **Relay rule (both directions): a strategy question or advice arriving WITHOUT this header, or carrying an
@@ -8,6 +8,18 @@ Maintained by CC; updated on every ruling, clock change, staged-PR change, or pe
 The header's absence is itself a signal.
 
 ## Rulings in force
+- **Operator word 2026-12-21 ("Sure, A makes sense", on #589; relayed to CC): the §10.12 probe look, A on both
+  questions** (`records/2026-12-22_probe_look_10_12_decision.md`; PREREG_COUNCIL_GATE_SEPARATION §10.12 "Look recorded" note). Per §10.12, pre-stated: Read 1
+  not evaluable (0 floor-contact names; no k-read look owed); Read 2 100% (≥ 80%; the lone-`include=false` fallback
+  does not apply); the persistence trigger has not fired (2 of 5).
+  - **Q1 A:** an `include=false` read counts as a read. RDW #13, SMCI #16 and UUUU #20 entered on `include=false`
+    reads (the frozen backfill pool allows it), so the persistence watch reports them beside the count as **"entered
+    include=false"**, not "reversed". TITN #7 (entered `include=true`) stays "reversed". The nightly grade prompt
+    carries the clause; it is in no stamp.
+  - **Q2 A:** a carry does not wait for the next L1's read. The question re-opens only via the persistence watch's
+    pinned trigger. Carry-over is unchanged.
+  - No rule, floor, prompt, gate, config or stamp change. **F2 (switch `council.repeat_probe.enabled` off with the
+    January page edit; the L1 still captures packs, 9 at #2501) is PROPOSED, not decided.**
 - **Operator words 2026-12-17 ("let's do A on #583") and 2026-12-19 (recorded in draft PR #584's body; this file did
   not hear them directly): the real book's exit decisions and SELL_TO_CLOSE prices read OPRA; marks stay indicative.**
   A profit-take needs BOTH the indicative trigger bid and the OPRA bid ≥ `min_close_bid` (option (a)); no
@@ -86,7 +98,8 @@ The header's absence is itself a signal.
       copied from DEV on a Friday after the 16:00 L2 with no pending or carried rows.
   - **PROD `.env` verified 2026-11-12:** `PAPER=false` with the live pair only (no paper pair, no legacy names),
     `LIVE_TRADING_ENABLED=false`, `DRY_RUN=true`, `FORWARD_ENABLED=false`, code `a7548e8`. DEPLOYMENT.md is corrected.
-  - **Backfill and `include=false` (RDW):** decided at #456's look.
+  - **Backfill and `include=false` (RDW):** decided at #456's look. **Decided 2026-12-21: A** (count the read; the class is
+    "entered include=false" beside the persistence count; ruling above).
   - **The remaining #476 drafts, in priority order:** (1) #456, the cheaper arm; (2) #455 and #462; (3) #464, option B;
     later #453, #460, #457, #459 and #461.
   - **PROD promoted, inert:** #491 (`29a86e4`, 2026-11-12 05:50 UTC), verified read-only on 2026-11-14 (board below).
@@ -135,8 +148,8 @@ The header's absence is itself a signal.
     bound (#535) were live. It reopens real-book #13 (RDW270521P00006000; the broker held all 10 throughout) and clears
     the phantom resolution of proposal #1342 and sentinel #26, each guarded on its exact phantom state. **Permanent
     gaps:** the 11-18 post-L1 held reads (run #2106) have no RDW row, and #13 carried no live mark from 11-18 14:30
-    until its first L2 after the repair. The persistence watch's RDW #13 verdict (decided reversed, backfill, beside the
-    count) is unaffected. Follow-up #537: a junk quote below the bound (operator decision). The broker's auto-exercise policy is
+    until its first L2 after the repair. The persistence watch's RDW #13 verdict (backfill, beside the count; labelled "entered
+    include=false" since the §10.12 look, 2026-12-21) is unaffected. Follow-up #537: a junk quote below the bound (operator decision). The broker's auto-exercise policy is
     to be confirmed from its docs before T4.
   - **Rehearsal:** #466 (exit drill) and #463 (spread round-trip) run on the separate rehearsal paper account, not the DEV
     paper book; #467's live smoke stays deferred until arming. **Waiting on the operator to create the rehearsal paper
@@ -171,7 +184,8 @@ The header's absence is itself a signal.
     before then, default-off (`council.repeat_probe`).
   - Read 1: < 70% majority match among ≥ 5 floor-contact names ⇒ a dated look at a k-read entry rule. Read 2:
     < 80% `include` majority match ⇒ a lone `include=false` read does not reverse an entry.
-  - The look after 12-18 settles the RDW backfill `include=false` question and carry confirmation.
+  - The look after 12-18 settles the RDW backfill `include=false` question and carry confirmation. **Decided
+    2026-12-21: A and A** (ruling above).
   - Caps $1.50 per session and $15 total; probe spend counts in the monthly page's MTD; the anthropic page is **$20
     for December 2026** (back to $10 in January, a dated edit).
   - **Switched on for the 2026-12-07 boundary** (#515's switch-on PR, merged the weekend before):
@@ -203,7 +217,10 @@ The header's absence is itself a signal.
   filings at #1969.) Recount under the amended rule: 0 of 2 measurable persisted (HL #1816 and FLNC #1918, each LOW on
   all 3 next reads), and TITN's backfill reversed (decided at #1952). **Pinned trigger (unchanged):** fewer than half
   of the first 5 real entries persist ⇒ a dated operator look at a confirmation-read rule (which must settle whether
-  a carry waits for the next L1). No rule changes.
+  a carry waits for the next L1). No rule changes. **Label (§10.12 look, Q1 A, 2026-12-21):** a backfill entered on
+  an `include=false` read (RDW #13, SMCI #16, UUUU #20) is reported beside the count as "entered include=false", not
+  "reversed"; TITN #7 stays "reversed". **Carry confirmation (Q2 A):** a carry does not wait; this trigger is where
+  the question re-opens.
 - **Ranked backfill ENABLED (2026-11-03, operator word; `records/2026-11-03_backfill_enabling.md`; in force from the
   first L1 after the enabling PR deploys):** `convexity_book.backfill.enabled = true` with the PREREG §5 amendment
   2026-11-03 values. When the book has held ≤ 5 committed slots for 28 days (true now), the L1 sends the top 3
@@ -447,10 +464,11 @@ The header's absence is itself a signal.
   designed path is an orphaned tag (#444/#564), not a close.
 - **Before Sat 2026-12-05:** the #456 probe code merged default-off (§10.12), with the anthropic page at $20.
 - **Mon 2026-12-07:** boundary B; `council.repeat_probe` switched on with the first L1 (§10.12 segment, 10 sessions).
-- **Fri 2026-12-18: segment DONE, look OWED** — the probe's 10th session ran (#2483, 60 repeats). Final (W51): 545 repeats,
+- **Fri 2026-12-18: segment DONE; look DONE 2026-12-21** — the probe's 10th session ran (#2483, 60 repeats). Final (W51): 545 repeats,
   0 at/above MODERATE, 4 include=true (NTSK #2466), $9.74/$15. Read 1 not evaluable (0 floor-contact names; pre-stated, no
   trigger); Read 2 109 name-sessions, 100% include majority match (≥ 80%). **The one look (RDW `include=false`; whether a carry
-  waits for the next L1) has no record yet.** The second floor-drought watch (§10.11a) counts from Mon 12-21 (10 sessions ~01-05).
+  waits for the next L1): DECIDED 2026-12-21, A and A** (operator word on #589; `records/2026-12-22_probe_look_10_12_decision.md`;
+  Rulings in force). F2 (capture off) stays proposed. The second floor-drought watch (§10.11a) counts from Mon 12-21 (10 sessions ~01-05).
 - **Weekend 2027-01-02/03 → Mon 2027-01-04 L1 (the next boundary B):** draft **#584** (#583 option A, exits on OPRA; operator word given, merge is the operator's; effective at the 01-04 09:00 ET L2), the model refresh (if ready), draft #576 (backfill idle
   ceiling 5 → 8; the operator's merge), and the anthropic page back to $10.
 - **January 2027 (first L1):** `council.monthly_spend_page_usd.anthropic` back to $10 (dated edit, §10.12).
@@ -488,8 +506,8 @@ The header's absence is itself a signal.
   @ 1.00 ($1,000; 0.965; bear lineage dormant 12-13), TITN #7 3× `TITN270617C00030000` @ 2.60 ($780, backfill; 0.75; lineage dormant
   11-15), RDW #13 10× `RDW270521P00006000` @ 0.95 ($950, backfill, reopened 11-19 by #534; 1.09; **bear lineage dormant 12-20**),
   SMCI #16 1× `SMCI270917C00030000` @ 6.50 ($650, the 11-23 carry of backfill #14; 6.05; lineage dormant 11-22), **UUUU #20** 10×
-  `UUUU270716P00005000` @ 0.94 ($940, backfill from L1 #2260 on a strategist LOW include=F read; 0.935; persistence: decided reversed
-  12-08, beside the count; lineage dormant 01-10 unless seen). space_smallcap $1,640 of $2,000 (RDW bear + PL bull); ai_capex_power
+  `UUUU270716P00005000` @ 0.94 ($940, backfill from L1 #2260 on a strategist LOW include=F read; 0.935; persistence: entered include=false,
+  beside the count (§10.12 Q1 A); lineage dormant 01-10 unless seen). space_smallcap $1,640 of $2,000 (RDW bear + PL bull); ai_capex_power
   $1,000; nuclear_fuel $940; ag_cycle $780; SMCI unclustered. Equity $98,435.15 (12-18 21:30). Null books accruing; shadows at 12-18:
   NTSK +338%, BWXT −36%, CF −54% (a new bearish CF lineage surfaced 12-20), KKR −86%, FIG −96% (FIG's bear lineage re-surfaced 12-20). **Last above-floor conviction:
   run #1918, 2026-11-03 (FLNC MODERATE)**; before it #1867 (AG) and #1816 (HL), both cancelled unfilled.

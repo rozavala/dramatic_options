@@ -466,6 +466,13 @@ pre-registration is `records/2026-11-14_council_repeat_probe_armA_PREREG.md`; th
 - **Unchanged:** the verdict of record, the floor, the criteria, the prompts, the gates, sizing, `frame_version`
   (the probe changes nothing the council sees).
 
+**Look recorded 2026-12-21 (operator word "Sure, A makes sense"; #589;
+`records/2026-12-22_probe_look_10_12_decision.md`):** the segment ran 10/10 (L1 #2329 → #2483; 545 repeats over 109
+name-sessions; $9.74). As pre-stated, Read 1 was not evaluable (0 floor-contact names) and Read 2 was 100% (≥ 80%; the
+fallback does not apply). The RDW question, A: an `include=false` read counts, and a backfill entered on one is
+reported beside the persistence count as "entered include=false", not "reversed". Carry confirmation, A: a carry does
+not wait for the next L1's read; the question re-opens only via the persistence watch's trigger. No rule changes.
+
 #### 10.11a The floor-drought look, decided in advance (dated note, 2026-11-16, operator word)
 
 Operator's word: *Sure, let's keep moving with your recommendations*. The §10.11 drought clock was 8 of 10 at L1 #2055 (11-13). Decision **A**, recorded
