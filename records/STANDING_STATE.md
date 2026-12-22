@@ -337,6 +337,15 @@ The header's absence is itself a signal.
   fundamental-acceleration feed (closed 2026-07-01).
 
 ## Staged / pending (the operator's)
+- **PROPOSED, awaiting the operator's word: the §10.12 probe look** (`records/2026-12-22_probe_look_10_12_DRAFT.md`, draft PR
+  #TBD). Per §10.12, pre-stated: Read 1 is not evaluable (0 floor-contact names), so no k-read look is owed; Read 2 is
+  100% (≥ 80%), so the lone-`include=false` fallback does not apply; the persistence trigger has not fired (2 of 5). The
+  W51 figures reproduce. **Q1, RDW `include=false`:** RDW, SMCI #16 and UUUU #20 entered on `include=false` reads (the
+  frozen pool allows it), so "reversed" is not a reversal for them. CC recommends A: count the read, and label the class
+  "entered `include=false`" beside the persistence count (grade wording only; no stamp). **Q2, carry confirmation:** CC
+  recommends A: a carry does not wait for the next L1's read, and the question re-opens only via the persistence watch's
+  trigger. **F2:** switch `council.repeat_probe.enabled` off with the January page edit (the L1 still captures packs:
+  9 at #2501). None of the recommended options is record-segmenting. Nothing is in force until the word.
 - **Profit program (operator word 2026-11-03; `records/2026-11-03_profit_program_DRAFTS.md`; merged as
   rozavala/dramatic_options#411, DEV deploy green 11-03; D3 step 2 follows on the same branch):** D0 execution ledger, D4 IV history (+ nightly `iv_term_snapshot`),
   D3b falsifier ledger (CC-encoded specs; **operator 2026-11-06:** bnpl_payments dropped as unreadable — KLAR has no XBRL quarterlies — and KKR's alt_capital kept as written, noted that GAAP `Revenues` includes investment income; FIG, STUB, NTSK still to confirm; the first read, FIG, has a correction note, #429) are telemetry; **D1 ranked backfill is
@@ -450,7 +459,8 @@ The header's absence is itself a signal.
 - **Fri 2026-12-18: segment DONE, look OWED** — the probe's 10th session ran (#2483, 60 repeats). Final (W51): 545 repeats,
   0 at/above MODERATE, 4 include=true (NTSK #2466), $9.74/$15. Read 1 not evaluable (0 floor-contact names; pre-stated, no
   trigger); Read 2 109 name-sessions, 100% include majority match (≥ 80%). **The one look (RDW `include=false`; whether a carry
-  waits for the next L1) has no record yet.** The second floor-drought watch (§10.11a) counts from Mon 12-21 (10 sessions ~01-05).
+  waits for the next L1) has no record yet.** **12-22: a DRAFT of the look exists** (draft PR #TBD,
+  `records/2026-12-22_probe_look_10_12_DRAFT.md`; awaiting the operator's word; Staged / pending). The second floor-drought watch (§10.11a) counts from Mon 12-21 (10 sessions ~01-05).
 - **Weekend 2027-01-02/03 → Mon 2027-01-04 L1 (the next boundary B):** draft **#584** (#583 option A, exits on OPRA; operator word given, merge is the operator's; effective at the 01-04 09:00 ET L2), the model refresh (if ready), draft #576 (backfill idle
   ceiling 5 → 8; the operator's merge), and the anthropic page back to $10.
 - **January 2027 (first L1):** `council.monthly_spend_page_usd.anthropic` back to $10 (dated edit, §10.12).
