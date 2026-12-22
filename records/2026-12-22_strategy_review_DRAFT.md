@@ -51,6 +51,19 @@ end at 2–4×. Without any tenbaggers, the arithmetic needs about one position 
    February 2027), sooner if prices move against us. The dry leg binds **2027-04-01**. No real position can close above cost
    before then: the three puts cannot reach 10× at all, the calls need their stocks to roughly triple, and the first
    time-stops are 2027-04-30.
+5. **Many positions cannot reach the 10× profit-take at all.** A long put is worth at most its strike (the stock
+   stops at zero), so its best possible multiple is strike ÷ premium.
+   - All three real puts are capped below 10×: FLNC 5.0×, RDW 6.3×, UUUU 5.3×. They are **58% of the real book's
+     cost ($2,890 of $5,010)**.
+   - 11 of the shadow book's 18 puts are capped below 10× too, and CCJ sits at exactly 10.0×, which needs the stock
+     at zero.
+   - These positions can only leave by the 21-day time-stop or at expiry, so the "a few pay many-fold" arithmetic
+     does not apply to them. Their best realistic outcome is 2–3×.
+   - The calls are not bounded, and no debit verticals are open.
+
+**The first resolved evidence comes on Mon 2026-12-28, not 01-15.** That day the null books' January positions (19 in
+the shadow book, 19 in 3A, 25 in 3B) close at the 21-day time-stop, at the mark. Real PL has no sellable bid, so it is
+left open and settles at expiry on 01-15.
 
 **The decisions, and the one recommendation on each:**
 
@@ -61,11 +74,12 @@ end at 2–4×. Without any tenbaggers, the arithmetic needs about one position 
 | 3 | **The council's role** | After the January–February batches; no change now | Keep "must be convinced". Do not move to veto-only, and do not add a new lower-floor sleeve: the backfill already is that sleeve. A veto-only real book would be roughly the shadow book, which is already measured at no cost. |
 | 4 | **What would justify stopping** | **Now** (pre-stated, before the evidence) | Adopt one stand-down standard, read at the review: the real book has tripped, the shadow book has ≥ 30 resolved positions, no position in any book has closed at ≥ 10×, and the shadow book's resolved positions return under 1.0× pooled. If all four hold, the recommendation at that review is to stand down new real entries. The null books keep running. |
 | 5 | **The 2027-03-02 posture review** | Now | Hold one combined review at the **Mon 2027-03-01 boundary**, or at the trip if that comes first. As worded, the D = 03-02 trigger fires only if the real book has never had an entry, so it will not fire by itself. |
+| 6 | **Payoff cap: contracts that cannot reach the profit-take** | **Now:** route it, and settle it before the 12-28 put results can sway it | **D: leave as is for now.** Do not add an eligibility rule, lower the profit-take or ban puts yet. Score bounded positions as their own class (read-time only), and settle A vs B in calibration v3's put cell (#460), frozen blind before 12-28. Cost: the real book keeps taking puts worth 2–5× at best. But rule A would have refused 6 of the 8 shadow puts now above cost, the only segment that has held value. |
 
 **Doing nothing until January.** No entry is possible before 01-04 anyway (the backfill is off). The January batch
 in the comparison books **resolves on Mon 12-28, not 01-15**, because the null books close at the 21-day time-stop
 at the mark. Its realized numbers will be close to today's marks (about 0.48× pooled in the shadow book), so waiting
-adds little new information. Decisions 1, 4 and 5 should be stated before that batch lands. Decisions 2 and 3 can
+adds little new information. Decisions 1, 4, 5 and 6 should be stated before that batch lands. Decisions 2 and 3 can
 wait for 02-26, when the shadow and 3A books reach ≥ 30 resolved positions each.
 
 **What real money needs:** unchanged. T4 needs ≥ 5 resolved real positions across ≥ 2 exit paths; at the earliest
@@ -264,7 +278,7 @@ is strike ÷ entry premium.
 - So **$2,890 of the real book's $5,010 (58%) cannot produce the outcome the break-even arithmetic depends on.** It
   can still help through 2–3× outcomes.
 
-This is a structure question for calibration v3 (#460, which already has puts in scope), not a frozen-number change.
+The full table and the decision are in §8, Decision 6.
 
 **Time decay on the real book (estimate).** Black-Scholes at the latest term-record spot and each contract's own
 IV, with spot and IV held fixed, r = 4%, no dividends. PL is excluded (no IV; its mark is 0.01). Decay over the next
@@ -448,21 +462,124 @@ list it.
 gate read (about 01-17) and the second floor-drought look (about 01-05). This record brings that review forward; it
 does not replace it.
 
+### Decision 6: payoff cap, for contracts that cannot reach the profit-take (decide now, as routing)
+
+**The finding.** The profit-take fires when the mark reaches 10× the entry premium (§6a). Two kinds of position have a
+bounded value:
+- a long put can be worth at most its strike;
+- a debit vertical can be worth at most its width.
+
+So the best possible multiple is **strike ÷ premium** for a put and **width ÷ debit** for a vertical. When that is
+under 10×, the profit-take can never fire, and the position can only leave by the 21-DTE time-stop or at expiry. The
+break-even arithmetic in §5 ("one 10× pays for about nine losses") does not apply to it. **No debit vertical is open in
+any book** (the over-cap vertical rule is built but inert), so every bounded position today is a long put.
+
+**Every open bounded position** (book multiple at the 12-21 marks; "fall needed" is the drop from the entry spot for the
+put to be worth 10× at expiry, i.e. spot ≤ strike − 10 × premium):
+
+| Book | Put | Strike ÷ premium (max) | Now | Fall needed for 10× |
+|---|---|---|---|---|
+| Real | FLNC May-27 P5 @ 1.00 | **5.0×** | 0.83× | impossible |
+| Real | UUUU Jul-27 P5 @ 0.94 | **5.3×** | 1.09× | impossible |
+| Real | RDW May-27 P6 @ 0.95 | **6.3×** | 0.97× | impossible |
+| Shadow | KLAR Aug-27 P17.5 @ 6.20 | 2.8× | 0.67× | impossible |
+| Shadow | STUB Apr-27 P7.5 @ 2.50 | 3.0× | 1.21× | impossible |
+| Shadow | RKLB Mar-27 P50 @ 10.00 | 5.0× | 0.38× | impossible |
+| Shadow | VIAV Jun-27 P30 @ 5.75 | 5.2× | 0.65× | impossible |
+| Shadow | SMR Feb-27 P7 @ 1.33 | 5.2× | 2.92× | impossible |
+| Shadow | RDW Jan-27 P8 @ 1.48 | 5.4× | 0.90× | impossible |
+| Shadow | NNE Jan-27 P15 @ 2.75 | 5.5× | 2.60× | impossible |
+| Shadow | SMCI Jan-27 P35 @ 5.80 | 6.0× | 1.45× | impossible |
+| Shadow | AG Jun-27 P13 @ 1.86 | 7.0× | 1.44× | impossible |
+| Shadow | CC Jan-27 P15 @ 1.85 | 8.1× | 2.22× | impossible |
+| Shadow | CDE Jan-27 P12.5 @ 1.52 | 8.2× | 0.52× | impossible |
+| Shadow | CCJ Jun-27 P65 @ 6.50 | 10.0× | 1.12× | stock to zero |
+| Shadow | HL Jan-27 P12 @ 1.11 | 10.8× | 0.84× | −95% |
+| Shadow | PAAS Mar-27 P35 @ 3.08 | 11.4× | 1.25× | −91% |
+| Shadow | BWXT May-27 P105 @ 7.20 | 14.6× | 0.50× | −75% |
+| Shadow | CEG Mar-27 P210 @ 9.60 | 21.9× | 0.31× | −59% |
+| Shadow | NOC Feb-27 P410 @ 8.50 | 48.2× | 0.25× | −41% |
+| Shadow | LMT Jan-27 P400 @ 6.45 | 62.0× | 0.04× | −36% |
+
+3A holds the same 18 put names. Its CDE (P15 @ 2.50, 6.0×) and VIAV (Apr-27 P30 @ 6.20, 4.8×) differ in contract,
+and its count is the same: 11 below 10×. In the shadow book:
+- **12 of 18 puts cannot reach 10× unless the stock goes to zero** (11 capped below 10×, plus CCJ at exactly 10.0×).
+  They are $9,840 of the book's $14,829 in puts.
+- 2 more need a fall of 90% or more.
+- Only BWXT, CEG, NOC and LMT have paths that do not require a near-collapse.
+
+The capped puts sit on low-priced names ($5–$35 strikes), where far-OTM put premiums are a large fraction of the strike.
+
+**Could the universe's bearish expressions clear 10× today?** A model estimate only, not the gate's selection:
+- **Inputs:** the 2026-12-21 term record for 46 names (ATKR and IRDM excluded); a long put at 15%, 25% or 40% OTM;
+  the expiry nearest 270 days within 180–365; Black-Scholes at that expiry's 25%-OTM put IV, with no skew across
+  strikes; r = 4%; mid prices.
+
+| Moneyness | Names with strike ÷ premium ≥ 10× | Median cap | Fall needed for 10× at expiry, among those (median, min) |
+|---|---|---|---|
+| 15% OTM (the floor) | 13 of 46 | 7.4× | 75%, 44% |
+| 25% OTM (the target) | 23 of 46 | 10.1× | 71%, 35% |
+| 40% OTM (the ceiling) | 39 of 46 | 19.2× | 61%, 41% |
+
+- So at the selector's 25% target, **half the universe's put expressions cannot reach 10× at all.**
+- For the half that can, a 10× needs the stock to fall about 70% (median) by expiry.
+- The no-skew pricing biases the result. It overstates the cap at 40% OTM, where real put IV is higher, and
+  understates it at 15% OTM.
+- The model cannot say what the gate would actually pick on a given night (side guard, eligibility, OPRA). It sizes
+  the problem; it does not predict entries.
+
+**Prior art.** Searched in PREREG_*.md, records/, SPEC.md and the issues for "max payoff", "maximum payoff", "payoff
+cap", "capped", "strike/premium", "thesis-as-direction" and bearish structure rules:
+- **#460 (calibration v3, open)** names it: "A far-OTM put's payoff is capped because the stock stops at zero". The
+  v3 amendment draft (in draft PR #476, `records/2026-11-10_calibration_v3_amendment_DRAFT.md`, cell 1) adds a put
+  cell. That cell prints the hard cap analytically (as (K − cost)/premium, a profit multiple; the gross multiple the
+  profit-take reads is K ÷ premium) and pins a look at the bearish sleeve if p\*(put) − p\*(call) > 5 pp. It is
+  **not frozen and has not run**.
+- **PREREG_THEMATIC_CONVEXITY §5 amendment 2026-11-03b** limits verticals to bullish names because "put verticals
+  were not calibrated". It sets the vertical's profit-take at 10× the net debit and does not address width ÷ debit
+  < 10×. Rule V's p99 of about 7× (calibration v2) suggests many such verticals would be capped below 10× too.
+- **PREREG_DIRECTION_COHERENCE** withholds motion-derived bear framings on names whose filed fundamentals grow. That
+  is a direction rule, not a payoff rule.
+- **"Thesis-as-direction"** (W45 onward) is a council-reasoning watch class (a basket thesis used as an argument for
+  or against a direction). It is not related to payoff.
+- **No rule anywhere checks a contract's maximum payoff against the profit-take.**
+
+**Options:**
+
+| Option | What changes in the record | Buys | Costs | Would know |
+|---|---|---|---|---|
+| **A. Eligibility rule:** a contract is eligible only if its maximum multiple (strike ÷ premium for a put, width ÷ debit for a vertical) is ≥ the profit-take multiple (10×) | a §3/structure amendment (a new `convexity_gate` key, so `frame_version` moves); applies in `select_structure`, so the shadow, 3A and 3B books change identically and the contrasts stay paired; record-segmenting | every new position can, in principle, be a tenbagger; bear theses move further OTM (39 of 46 names clear at 40% OTM) or get no structure | of the six real entries it would have **refused FLNC, RDW and UUUU** (all three puts; the calls pass). It would have refused **6 of the 8 shadow puts now above cost** (SMR 2.92×, NNE 2.60×, CC 2.22×, SMCI 1.45×, AG 1.44×, STUB 1.21×), the only segment holding value in this regime. Further-OTM puts have a lower hit rate. It also bites the inert verticals. Landing: **2027-01-04 only if pre-registered, coded and merged by the 01-02/03 weekend** (unrealistic over the holidays with #576 and #584 already riding it), **otherwise 2027-02-01** | put entries after the boundary show caps ≥ 10× |
+| B. A lower profit-take for bounded structures (for example a fraction of the cap) | a §6a frozen-exit change; record-segmenting | bounded winners get realized instead of riding to the time-stop | it changes a frozen number with the marks in view: a lower take would book SMR, NNE and CC now, which is the "rescue a specific position" the frozen text forbids. Picking the fraction is a new free number | – |
+| C. No bearish entries | a mandate change (§1 names "put/bear structures for rollovers") | removes the class | it drops half the strategy's stated expression and, in this regime, the half that has held value. It is a direction ban decided on in-sample results | – |
+| **D. Leave as is** (recommended for now) | a dated reading note only: bounded positions are reported as their own class at read time (no stamp) | keeps the record continuous; the put sleeve is measured on the payoff shape it really has (2–3× winners at a higher hit rate) | the real book keeps taking puts that cannot be tenbaggers (58% of its cost today). Their break-even is about one in three at 3×, not one in ten at 10×. They can still reset the dry clock by a time-stop above cost | the bounded class's realized multiples and hit rate are read separately at each batch |
+
+**Recommendation: D for now, decided now.** Route A vs B to calibration v3's put cell (#460). Freeze that cell blind,
+**before the 12-28 batch lands**, with its pre-stated trigger, so the choice rests on a payoff model and not on how
+SMR, NNE and CC realize that week. Draft A as a pre-registration only if v3's trigger fires; it would then land at the
+next first-Monday boundary.
+
+Cost of D:
+- The real book keeps admitting capped puts through the backfill, and each one bets on a 2–3× outcome, not a 10×.
+- On the other side, A would have refused most of the puts that are currently winning.
+- So the case for A is arithmetic, not evidence. It should not be decided on the very batch that would make it look
+  right or wrong.
+
 ### Decide now vs decide after 01-15
 
 - **Now (before the 12-28 batch lands):**
   - Decision 1 (1b, the pre-stated re-anchor test);
   - Decision 4 (the stand-down standard);
   - Decision 5 (one combined review at 03-01 or at the trip);
+  - Decision 6 (D, with the A/B question routed to a blind, frozen v3 put cell before 12-28);
   - confirm Decision 2a (#576 as chosen).
 
-  None of these is record-segmenting. Decisions 1, 4 and 5 are dated notes in PREREG_THEMATIC_CONVEXITY §6 and a
+  None of these is record-segmenting. Decisions 1, 4, 5 and 6 are dated notes in PREREG_THEMATIC_CONVEXITY §6 and a
   STANDING_STATE docket line.
 - **After 01-15, and mostly after 02-26:**
   - Decision 3 (the council's role);
   - any backfill change beyond #576;
   - #457 (gate graduation), on the #455 read;
-  - the put payoff ceiling, for #460.
+  - the v3 put cell's verdict, and Decision 6's A or B only if its trigger fires.
 
   Any of these that moves a stamp lands on **02-01** or **03-01**.
 - **Not recommended at any point here:** real money before T4's own rule (≥ 5 resolved real positions across ≥ 2
@@ -492,7 +609,7 @@ does not replace it.
 
 ## 10. Decision
 
-*(Left blank for the operator's word: Decisions 1–5, each "as recommended", an alternative, or "not now".)*
+*(Left blank for the operator's word: Decisions 1–6, each "as recommended", an alternative, or "not now".)*
 
 ---
 
@@ -671,4 +788,67 @@ for b, sql in (("real", "SELECT * FROM convexity_positions WHERE status='open'")
                ("3A", "SELECT * FROM fixed_basket_positions WHERE status='open' AND book='union_nogate'")):
     caps = sorted(r["strike"] * 100 / r["entry_premium_per_contract"] for r in c.execute(sql) if r["structure_kind"] == "P")
     print(b, len(caps), sum(x < 10 for x in caps), round(caps[len(caps) // 2], 1))
+```
+
+### A7. Payoff caps: bounded positions and the universe put model (§8, Decision 6)
+
+```python
+"""Payoff caps. (1) Every open real/shadow/3A position's maximum multiple where bounded (long puts: strike ÷ entry
+premium; no debit verticals are open: width ÷ debit would apply). (2) Model-based: for each universe name in the
+2026-12-21 term record, a long put at 15/25/40% OTM, the expiry nearest 270 d within [180, 365], priced by
+Black-Scholes at that expiry's 25%-OTM put IV (no skew adjustment across strikes), r = 4%: strike ÷ price, and
+whether it reaches the 10x profit-take. Read-only."""
+import glob, json, math, os, sqlite3
+from datetime import date
+DB = "file:/home/rozavala/dramatic_options/data/dramatic_options.db?mode=ro"
+c = sqlite3.connect(DB, uri=True); c.row_factory = sqlite3.Row
+for b, sql in (("real", "SELECT * FROM convexity_positions WHERE status='open'"),
+               ("shadow", "SELECT * FROM shadow_positions WHERE status='open'"),
+               ("3A", "SELECT * FROM fixed_basket_positions WHERE status='open' AND book='union_nogate'")):
+    rows = [dict(r) for r in c.execute(sql)]
+    vert = [r for r in rows if r.get("short_contract_symbol")]
+    puts = sorted((r["strike"] * 100 / r["entry_premium_per_contract"], r) for r in rows
+                  if r["structure_kind"] == "P" and not r.get("short_contract_symbol"))
+    cost = sum(r["total_premium"] for r in rows); pc = sum(r["total_premium"] for _, r in puts)
+    under = [(m, r) for m, r in puts if m < 10]
+    print(f"== {b}: verticals={len(vert)} puts={len(puts)} (${pc:,.0f} of ${cost:,.0f}) cap<10x={len(under)} "
+          f"(${sum(r['total_premium'] for _, r in under):,.0f})")
+    for m, r in puts:
+        print(f"   {r['symbol']:5} {r['contract_symbol']:22} K={r['strike']:<7} entry={r['entry_premium_per_contract']/100:.2f} "
+              f"max={m:.1f}x now={(r['mark'] or 0)*100/r['entry_premium_per_contract']:.2f}x")
+N = lambda x: 0.5 * (1 + math.erf(x / math.sqrt(2)))
+def put(S, K, T, v, r=0.04):
+    d1 = (math.log(S / K) + (r + v * v / 2) * T) / (v * math.sqrt(T)); d2 = d1 - v * math.sqrt(T)
+    return K * math.exp(-r * T) * N(-d2) - S * N(-d1)
+print("\n== model: long put caps by moneyness, universe names (term record 2026-12-21)")
+res = {0.15: [], 0.25: [], 0.40: []}
+for f in sorted(glob.glob("/home/rozavala/dramatic_options/data/cache/iv_term_snapshot/*.json")):
+    sym = os.path.basename(f)[:-5]
+    if sym in ("ATKR", "IRDM"): continue
+    rec = json.load(open(f))["records"][-1]; S = rec.get("spot")
+    exps = [e for e in rec.get("expiries", []) if 180 <= e["dte"] <= 365 and e.get("otm_p")]
+    if not S or not exps: continue
+    e = min(exps, key=lambda e: abs(e["dte"] - 270))
+    for k in res:
+        K = S * (1 - k); p = put(S, K, e["dte"] / 365, e["otm_p"])
+        res[k].append((sym, round(K / p, 1), e["dte"], round(e["otm_p"], 2)))
+for k, xs in res.items():
+    caps = sorted(x[1] for x in xs)
+    print(f"{int(k*100)}% OTM: names={len(xs)} cap>=10x={sum(x >= 10 for x in caps)} median cap={caps[len(caps)//2]}x "
+          f"range {caps[0]}-{caps[-1]}x")
+print("25% OTM >=10x:", [(s, m) for s, m, *_ in res[0.25] if m >= 10])
+print("40% OTM >=10x:", [(s, m) for s, m, *_ in res[0.40] if m >= 10])
+
+print("\n== stock fall from entry spot needed for a put to be worth 10x at expiry (intrinsic K - S >= 10 x premium)")
+for b, sql in (("real", "SELECT * FROM convexity_positions WHERE status='open' AND structure_kind='P'"),
+               ("shadow", "SELECT * FROM shadow_positions WHERE status='open' AND structure_kind='P'")):
+    out = []
+    for r in c.execute(sql):
+        need = r["strike"] - 10 * r["entry_premium_per_contract"] / 100
+        out.append((r["symbol"], "impossible" if need <= 0 else f"-{(1 - need / r['entry_spot']) * 100:.0f}%"))
+    print(b, out)
+for k in (0.15, 0.25, 0.40):
+    falls = sorted(1 - (1 - k) * (1 - 10 / m) for _, m, *_ in res[k] if m >= 10)
+    print(f"model {int(k*100)}% OTM, names with cap>=10x: fall needed median {falls[len(falls)//2]*100:.0f}% "
+          f"(min {falls[0]*100:.0f}%)")
 ```

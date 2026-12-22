@@ -363,7 +363,10 @@ The header's absence is itself a signal.
   a month, so the 20% halt is about 1–2 months out. Proposed for the operator: (1) let the halt trip and pre-state that
   a re-anchor needs a 10× close in some book; (2) #576 as chosen, nothing faster now; (3) the council stays
   must-be-convinced; (4) a pre-stated stand-down standard; (5) one combined review at the Mon 2027-03-01 boundary, or at
-  the trip. Nothing is in force and no code, config, prompt or frozen number changes.
+  the trip; (6) the payoff cap: the three real puts (58% of cost) and 11 of 18 shadow puts cannot reach the 10×
+  profit-take (strike ÷ premium < 10×). Proposed: leave as is (D), and route the eligibility-rule-vs-lower-take question to
+  calibration v3's put cell (#460), frozen blind before the 12-28 batch. The first resolved batch is Mon 12-28 (the null books'
+  21-DTE time-stop), not 01-15. Nothing is in force and no code, config, prompt or frozen number changes.
 - **Profit program (operator word 2026-11-03; `records/2026-11-03_profit_program_DRAFTS.md`; merged as
   rozavala/dramatic_options#411, DEV deploy green 11-03; D3 step 2 follows on the same branch):** D0 execution ledger, D4 IV history (+ nightly `iv_term_snapshot`),
   D3b falsifier ledger (CC-encoded specs; **operator 2026-11-06:** bnpl_payments dropped as unreadable — KLAR has no XBRL quarterlies — and KKR's alt_capital kept as written, noted that GAAP `Revenues` includes investment income; FIG, STUB, NTSK still to confirm; the first read, FIG, has a correction note, #429) are telemetry; **D1 ranked backfill is
