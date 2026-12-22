@@ -370,6 +370,15 @@ The header's absence is itself a signal.
   on the 11-01 Sunday read** — the in-band read did not hold. Returns only on a fresh operator word and a mid-session read.
 - **HL / AG / PAAS (silver_deficit; HL above floor 10-26 #1816, AG above floor 10-29 #1867, both cancelled unfilled
   before carry-over):** all three went dormant at the 11-01 L0 (last seen 09-20); they return only if re-surfaced.
+- **Calibration v3, cell 1 (puts and the payoff cap), PROPOSED 2026-12-22, to be frozen by the operator's word before
+  Mon 2026-12-28** (`records/2026-12-22_calibration_v3_put_cell_DRAFT.md`; draft PR; #460; strategy review Decision 6,
+  option D, operator word 2026-12-22 on #590; the older copy of this cell is in draft #476). The instrument settling
+  Decision 6's A (eligibility: strike ÷ premium must exceed the 10× take) vs B (a lower take for bounded structures, at
+  half the strike) vs neither: the Monte-Carlo harness, no book data. Rule P (11-10) unchanged; new Rules PA and PB on
+  p\* at σ_real 65% and 80%, s = +5, both path models, μ_right −40% / −80%; one frozen run after the v3 code merges,
+  target finding by 2027-01-15. A pass earns a DRAFT only, landing at a first-Monday boundary no earlier than 02-01,
+  record-segmenting. A forward overlay of the bounded class is description only (under the n ≥ 10 floor until the
+  05-27 batch). Not frozen; nothing in force.
 
 ## Shared hosts (DEV + PROD also run Real Options and alpha_options)
 - Our L0/L1/L2 start as `python -u -m orchestrator` (#312): Real Options' `pkill -9 -f orchestrator.py` SIGKILLed
@@ -462,6 +471,9 @@ The header's absence is itself a signal.
   revenue growth +26.7% vs the < +20% falsifier, NOT falsified.
 - **Fri 2026-12-25 (a market holiday) / Mon 12-28:** real-book PL (Jan-27 C40) reaches 21 DTE; its mark (0.035 at 12-11) is under `min_close_bid`, so the
   designed path is an orphaned tag (#444/#564), not a close.
+- **By Sun 2026-12-27 (operator): freeze calibration v3's put cell** (PROPOSED; `records/2026-12-22_calibration_v3_put_cell_DRAFT.md`;
+  #460, #590 Decision 6) before the Mon 12-28 batch resolves, so its method and decision lines cannot be shaped by how
+  that batch realizes. The frozen run follows the v3 code; target finding Fri 2027-01-15.
 - **Before Sat 2026-12-05:** the #456 probe code merged default-off (§10.12), with the anthropic page at $20.
 - **Mon 2026-12-07:** boundary B; `council.repeat_probe` switched on with the first L1 (§10.12 segment, 10 sessions).
 - **Fri 2026-12-18: segment DONE; look DONE 2026-12-21** — the probe's 10th session ran (#2483, 60 repeats). Final (W51): 545 repeats,
