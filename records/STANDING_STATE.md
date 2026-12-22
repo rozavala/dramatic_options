@@ -1,6 +1,6 @@
 # STANDING STATE — the relay sync header
 
-**as_of: 2026-12-13T15:30Z · supersedes: 2026-12-06T15:30Z · **Sunday W50** (`records/2026-12-13_sunday_w50.md`): **the §10.12 probe is 5/10 (12-07 → 12-11): 270 repeats, 0 at/above MODERATE, 0 include=true, $4.83/$15 — Read 1 is on course for "not evaluable" (0 floor-contact names), Read 2 evaluable (100% include match so far); the look is Fri 12-18** · no entry all week (0 to gates every night; backfill off on 'book not idle: peak 6 > 5' from 12-09; draft #576 for the 01-02/03 weekend) · stamps: `frame-a4f963302d10` + `model_mix` 16 keys (+`backfill`, +`null_exits` at #2329), unchanged since; register rows added; the freeze holds · L0 #2400 scanned 49, surfaced 7 (BWXT/ETN/HBM/IRDM/KKR/RKLB/SMR bears, all re-surfaced after one scan away), 8 dormant as forecast incl. held FLNC's bear lineage; active 35 · expressible **19 of 49** on the Sunday probe (13 under the cap; nightly opra 25–35) · miss sweep #13 universe 20/20, market 20/19 · no pin expired · bench 1 fits (TEM $830) but fails the §12 runway · NTSK falsifier read landed 12-07 (+26.7% vs <20%: not falsified) · the HL Form 25 (12-11) is the Series B preferred, not the common · thesis-as-direction 30 → **44** · both boxes rebooted 12-11 ~06:21–06:28 (DEV operator-initiated; PROD clean, new kernel) · DEV `6fe362e` = main · PROD `ab6d309`, 25 PRs behind, inert. Rulings unchanged since 12-08 (T4 (2) counts; #546 option A; on top of the 11-12 → 12-05 rulings).**
+**as_of: 2026-12-13T15:30Z · supersedes: 2026-12-06T15:30Z · **Sunday W50** (`records/2026-12-13_sunday_w50.md`): **the §10.12 probe is 5/10 (12-07 → 12-11): 270 repeats, 0 at/above MODERATE, 0 include=true, $4.83/$15 — Read 1 is on course for "not evaluable" (0 floor-contact names), Read 2 evaluable (100% include match so far); the look is Fri 12-18** · no entry all week (0 to gates every night; backfill off on 'book not idle: peak 6 > 5' from 12-09; draft #576 for the 01-02/03 weekend) · stamps: `frame-a4f963302d10` + `model_mix` 16 keys (+`backfill`, +`null_exits` at #2329), unchanged since; register rows added; the freeze holds · L0 #2400 scanned 49, surfaced 7 (BWXT/ETN/HBM/IRDM/KKR/RKLB/SMR bears, all re-surfaced after one scan away), 8 dormant as forecast incl. held FLNC's bear lineage; active 35 · expressible **19 of 49** on the Sunday probe (13 under the cap; nightly opra 25–35) · miss sweep #13 universe 20/20, market 20/19 · no pin expired · bench 1 fits (TEM $830) but fails the §12 runway · NTSK falsifier read landed 12-07 (+26.7% vs <20%: not falsified) · the HL Form 25 (12-11) is the Series B preferred, not the common · thesis-as-direction 30 → **44** · both boxes rebooted 12-11 ~06:21–06:28 (DEV operator-initiated; PROD clean, new kernel) · DEV `6fe362e` = main · PROD `ab6d309`, 25 PRs behind, inert. Rulings unchanged since 12-08 (T4 (2) counts; #546 option A; on top of the 11-12 → 12-05 rulings). **IRDM removed 2026-12-21** (operator word; delisted 12-17, Iridium acquired by Rocket Lab; `records/2026-12-19_irdm_removal.md`; universe 48 from the Tue 12-22 L1).**
 
 Maintained by CC; updated on every ruling, clock change, staged-PR change, or pending-act change.
 **Relay rule (both directions): a strategy question or advice arriving WITHOUT this header, or carrying an
@@ -386,6 +386,10 @@ The header's absence is itself a signal.
   7 of the 12-06 bears re-surfaced after one scan away (BWXT/ETN/HBM/IRDM/KKR/RKLB/SMR; 0 new; LUNR is a bullish control); active 35.
   The HL Form 25-NSE (12-11) covers the Series B Cumulative Convertible Preferred (12d2-2(a)(1)), not the common; the listing
   guard is telemetry and pages only held names, so no effect.
+- **Mon 2026-12-21: DECIDED** (operator word, PR #587): IRDM's removal from the scan universe (Iridium acquired by
+  Rocket Lab; 8-K 2.01/3.01 and the Nasdaq 25-NSE for the common 12-17; venue inactive from 12-18; listing guard L1
+  #2483). Scan basket only, as ATKR's: it stays in the frozen `space_smallcap` cluster and `universe_register.json`; its
+  open null rows (shadow #26, 3B #27/#56) are untouched (settlement is #586). Not record-segmenting (no stamp moves).
 - **By Wed 2026-11-25 (operator): DONE** (the rehearsal was armed 11-26; ruling above). Was: the rehearsal window and the other #540 §14 answers; for W48, the second paper
   account and its Pushover app token. **If W48:** the seed copy on Fri 11-27 after the 16:30 ET tick needs no
   `pending`/`carried`/`closing` row (SMCI #14 was `carried` on 11-21), and **this file must record PROD's armed timers
@@ -458,9 +462,11 @@ The header's absence is itself a signal.
   - Both are tailnet-only `tailscale serve` → 127.0.0.1:8602 (the React/FastAPI dashboard; the Streamlit :8601
     dashboard is retired, 2026-10-06). `/api/version` reports the running commit; `/api/status` is the light
     cached read (verdict, heartbeats, KILL, drawdown vs halt, book, last council, T4 — under 5 KB, no positions).
-- Universe **49 names** from the first run after the 2026-11-09 removal (ATKR delisted 2026-10-19, Atkore taken
-  private; `records/2026-11-09_atkr_removal.md`; it stays in the frozen `ai_capex_power` cluster for its open
-  null positions) · 16 clusters (book fills at most 5). Expressible **19 of 49** on the 12-13 Sunday probe (as of 12-14; under the
+- Universe **48 names** from the Tue 2026-12-22 L1, the first run after the 2026-12-21 removal (IRDM delisted
+  2026-12-17, Iridium acquired by Rocket Lab; `records/2026-12-19_irdm_removal.md`; it stays in the frozen
+  `space_smallcap` cluster for its open null positions). 49 from the 2026-11-09 removal (ATKR delisted 2026-10-19,
+  Atkore taken private; `records/2026-11-09_atkr_removal.md`; it stays in the frozen `ai_capex_power` cluster for its
+  open null positions) · 16 clusters (book fills at most 5). Expressible **19 of 49** on the 12-13 Sunday probe (as of 12-14; under the
   15% floor and the 40% ceiling; 13 under the cap; sweep #13 20; nightly opra 33/25/35/32 on 12-08 → 12-11; no structure
   BWXT/FLNC/FLY/KTOS/RDW/SMR/TGB/UEC/UROY (tenor), AMSC/CC/FIG/FRO/HBM/IRDM/NXE/STUB (no OTM-eligible),
   CF/HL/KKR/KLAR/LHX/MOS/NEE/NNE/NOC/NTSK/PL/RTX/VIAV (floor); none on the ceiling). Active sentinel lineages 35 (12-13).
