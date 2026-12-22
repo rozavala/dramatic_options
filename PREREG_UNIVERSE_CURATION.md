@@ -96,8 +96,7 @@ through the sanctioned seam (and the 3B/shares null books inherit the timing). T
   - **What stays:** its open null-book positions stay on the record, and it stays in the frozen cluster map
     (those positions still use its budget). The window-#1 admission in `universe_register.json` is history and
     is left as written.
-- **Removal, PROPOSED 2026-12-19 (draft; awaiting the operator's word; `records/2026-12-19_irdm_removal.md`): IRDM,
-  delisted.** Iridium was acquired by Rocket Lab (DEFM14A 2026-08-26; 8-K items 2.01/3.01 and 25-NSE 2026-12-17), so
+- **Removal, 2026-12-21 (operator word 2026-12-21; `records/2026-12-19_irdm_removal.md`): IRDM, delisted.** Iridium was acquired by Rocket Lab (DEFM14A 2026-08-26; 8-K items 2.01/3.01 and 25-NSE 2026-12-17), so
   the name no longer trades. Same path and same scope as ATKR's removal above:
   - **§11 Rule 2's manual, dated exception path**, not cap-fit drift: a delisted name has no chain, no bars and no
     future entry, so removing it selects nothing on outcome.

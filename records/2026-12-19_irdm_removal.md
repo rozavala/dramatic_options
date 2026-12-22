@@ -1,17 +1,18 @@
-# 2026-12-19 — IRDM removal from the scan universe, PROPOSED (delisted: Iridium acquired by Rocket Lab)
+# 2026-12-19 — IRDM removed from the scan universe (delisted: Iridium acquired by Rocket Lab)
 
-**Status: DRAFT, awaiting the operator's word. Nothing here is in force.** If the operator approves, IRDM leaves
-`config.universe.themes.space_smallcap` on merge. The universe goes from 49 names to 48, and `space_smallcap` becomes
-PL, LUNR, RDW and FLY. `frame_version` is unchanged (`frame-a4f963302d10`, re-derived on this branch), and no
-`model_mix` stamp changes.
+**Status: IRDM leaves `config.universe.themes.space_smallcap` on merge (operator word 2026-12-21). The universe goes
+from 49 names to 48, and `space_smallcap` becomes PL, LUNR, RDW and FLY. `frame_version` is unchanged
+(`frame-a4f963302d10`, re-derived on this branch), and no `model_mix` stamp changes.**
 
 ## Decision provenance
 
-- **Operator word: none yet.** The operator asked for this draft; the removal itself is theirs to decide.
+- **Operator word (2026-12-21, evening ET; 2026-12-22 ~01:50 UTC):** *"merge"*, on PR #587. The record was drafted
+  on 2026-12-19 at the operator's request and is named for that date (ATKR's record was drafted and decided the same
+  day, so its name does not distinguish the two).
 - **Rule:** PREREG_UNIVERSE_CURATION §3, *"Removals stay frozen-frame-grade (an operator-authorized dated amendment,
-  never routine)."* This record is that amendment, in draft.
+  never routine)."* This record is that amendment.
 - **Path:** §11 Rule 2's manual, dated exception path, the one ATKR's removal used
-  (`records/2026-11-09_atkr_removal.md`). This draft mirrors that record's scope exactly.
+  (`records/2026-11-09_atkr_removal.md`). This removal mirrors that record's scope exactly.
 
 ## The facts
 
@@ -39,7 +40,7 @@ PL, LUNR, RDW and FLY. `frame_version` is unchanged (`frame-a4f963302d10`, re-de
 on every Sunday probe since at least W49, and its last council seat was #916 on 2026-09-23 (dropped). It does inflate
 the universe count and the expressible denominator, and it holds an active sentinel lineage (below).
 
-## What changes (on the operator's word)
+## What changes
 
 - `config.universe.themes.space_smallcap`: `["PL", "LUNR", "RDW", "FLY", "IRDM"]` becomes
   `["PL", "LUNR", "RDW", "FLY"]`, with a per-name `_comment_removal_irdm` tag (`delisted-removed`), following the §3
@@ -50,9 +51,9 @@ the universe count and the expressible denominator, and it holds an active senti
   - **Slates:** it no longer takes a held slot.
   - **Dual-read sweep:** it drops out of the sweep, so the sweep has 48 names.
   - **3B universe:** new-entry evaluation stops; no new entry was possible anyway with no chain.
-- `PREREG_UNIVERSE_CURATION.md` §3 gets a dated note under ATKR's, marked PROPOSED.
-- `records/STANDING_STATE.md` gets a PROPOSED entry under "Staged / pending (the operator's)". The header and the
-  "Board & book" universe line are left for the record update that follows the operator's word, as ATKR's were.
+- `PREREG_UNIVERSE_CURATION.md` §3 gets a dated note under ATKR's.
+- `records/STANDING_STATE.md`: the header, the dated docket and the "Board & book" universe line record the
+  removal (universe 48), as ATKR's did.
 
 ## What does NOT change, and why
 
@@ -86,7 +87,7 @@ the universe count and the expressible denominator, and it holds an active senti
    cost $0.024).
 6. **No other universe name, basket, cluster, cap or prompt changes.** No stamp changes.
 
-## Effective date: on merge, not at the 2027-01-04 boundary
+## Effective date: on merge (the Tue 2026-12-22 L1), not at the 2027-01-04 boundary
 
 A universe removal is **not record-segmenting** under the rules in force, so it does not wait for boundary B:
 
@@ -98,9 +99,8 @@ A universe removal is **not record-segmenting** under the rules in force, so it 
 - **ATKR's precedent:** it merged on 2026-11-09, outside any scheduled boundary, and took effect from the first run
   after merge.
 
-So the proposal is: in force from the first L0 or L1 after merge, whenever the operator gives the word. If the
-operator prefers to batch it with the 2027-01-02/03 deploy weekend, nothing breaks by waiting; IRDM costs nothing in
-the meantime beyond a denominator of 49 instead of 48.
+So it is in force from the first L0 or L1 after merge: the operator's word came on 2026-12-21 (evening ET), so
+the first run carrying it is the Tue 2026-12-22 L1. It does not wait for the 2027-01-04 boundary.
 
 ## Reading the record across the boundary
 
