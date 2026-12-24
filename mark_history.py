@@ -11,8 +11,9 @@ bound). ``record`` never raises and returns nothing: a failed write cannot block
 reconcile or a null-book booking. A DB-level failure (``sqlite3.OperationalError``) logs a WARNING and stops history
 writes for the rest of that pass (a missing table or a locked DB costs one attempt per pass, not one per position, the
 ``BoundedMarker`` spot-lookup precedent); any other failure (a non-finite mark, a caller's open transaction, which the
-writer never commits or rolls back) fails that row alone, with a WARNING; ``log_cycle_tally`` then logs the cycle's written/failed counts, a WARNING
-when any write failed (fail-soft, not fail-silent).
+writer never commits or rolls back) fails that row alone: the first such failure in a pass logs a WARNING, the rest
+are counted. ``log_cycle_tally`` then logs the cycle's written/failed counts, a WARNING when any write failed
+(fail-soft, not fail-silent).
 
 Nothing that decides anything reads ``position_marks``: this module only INSERTs, and
 ``tests/test_mark_history.py`` pins that no other runtime module names the table and only the mark passes and the
@@ -73,6 +74,7 @@ class MarkRecorder:
         self._marker = marker
         self._feed = _feed_of(quote_provider)
         self._down = False
+        self._row_warned = False   # a non-DB row failure WARNs once per pass; the cycle tally carries the count
         self.written = 0
         self.failed = 0
 
@@ -115,8 +117,11 @@ class MarkRecorder:
         except Exception as e:  # noqa: BLE001 — telemetry: never a reason to block or change a mark or an exit
             self.failed += 1
             _count(book or "?", failed=1)
-            log.warning("mark history write FAILED for %s #%s (%s) — this row only; marks and exits are unaffected",
-                        book, _id(pos), str(e)[:300])
+            if not self._row_warned:
+                self._row_warned = True
+                log.warning("mark history write FAILED for %s #%s (%s) — this row only (further row failures this pass "
+                            "are counted in the cycle tally, not logged); marks and exits are unaffected",
+                            book, _id(pos), str(e)[:300])
             return
         self.written += 1
         _count(book, written=1)

@@ -353,16 +353,21 @@ def test_a_caller_with_an_open_transaction_keeps_it_untouched(convexity_db, capl
 
 def test_a_non_db_error_is_counted_per_row_and_the_pass_goes_on(convexity_db, caplog):
     """Only a DB-level error (sqlite3.OperationalError: locked, no table, disk) stops the pass's writes. A bad value (a
-    NaN mark) fails that row alone; the good marks after it are still recorded."""
+    non-finite mark: NaN, inf, -inf; inf would otherwise be stored) fails that row alone; the good marks between and
+    after them are still recorded. One WARNING per pass for these, not one per row (the cycle tally has the count)."""
+    marks = (float("nan"), 0.5, float("inf"), float("-inf"), 0.6)
     rows = [convexity_db.execute("SELECT * FROM convexity_positions WHERE id=?", (_book(convexity_db, "real"),))
-            .fetchone() for _ in range(3)]
+            .fetchone() for _ in marks]
     rec = mark_history.MarkRecorder(convexity_db, book="real", as_of=AS_OF, quote_provider=None)
     with caplog.at_level(logging.WARNING, logger="mark_history"):
-        for row, mark in zip(rows, (float("nan"), 0.5, 0.6), strict=True):
+        for row, mark in zip(rows, marks, strict=True):
             rec.record(row, mark)
-    assert (rec.written, rec.failed) == (2, 1)
+    assert (rec.written, rec.failed) == (2, 3)
     assert [r["mark"] for r in _hist(convexity_db)] == [0.5, 0.6]
     assert not convexity_db.in_transaction
+    warns = [r.getMessage() for r in caplog.records if r.levelno == logging.WARNING]
+    assert len(warns) == 1 and "is not a finite number" in warns[0] and "further row failures" in warns[0]
+    assert mark_history.drain_tally() == {"real": (2, 3)}
 
 
 def test_the_cycle_tally_warns_with_counts_on_failure_and_informs_otherwise(caplog):
