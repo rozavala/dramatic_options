@@ -8,9 +8,10 @@ against what it realized, in all four books (real, shadow, 3A ``union_nogate``, 
 (so a mark is recorded exactly when, and in every mode where, the book writes ``mark``/``marked_at``: DRY_RUN,
 mark-only and open-market passes alike; never for a position left unmarked or a mark rejected above its no-arbitrage
 bound). ``record`` never raises and returns nothing: a failed write cannot block or alter a mark, an exit, a
-reconcile or a null-book booking. The first failure in a pass logs a WARNING with the error and stops history writes
-for the rest of that pass (a missing table or a locked DB costs one attempt per pass, not one per position, the
-``BoundedMarker`` spot-lookup precedent); ``log_cycle_tally`` then logs the cycle's written/failed counts, a WARNING
+reconcile or a null-book booking. A DB-level failure (``sqlite3.OperationalError``) logs a WARNING and stops history
+writes for the rest of that pass (a missing table or a locked DB costs one attempt per pass, not one per position, the
+``BoundedMarker`` spot-lookup precedent); any other failure (a non-finite mark, a caller's open transaction, which the
+writer never commits or rolls back) fails that row alone, with a WARNING; ``log_cycle_tally`` then logs the cycle's written/failed counts, a WARNING
 when any write failed (fail-soft, not fail-silent).
 
 Nothing that decides anything reads ``position_marks``: this module only INSERTs, and
@@ -26,6 +27,7 @@ from __future__ import annotations
 
 import logging
 import math
+import sqlite3
 
 import verticals
 
@@ -75,12 +77,21 @@ class MarkRecorder:
         self.failed = 0
 
     def record(self, pos, mark: float) -> None:
-        """Append ``pos``'s just-stored ``mark``. Never raises; returns nothing (nothing may act on it)."""
+        """Append ``pos``'s just-stored ``mark``. Never raises; returns nothing (nothing may act on it).
+
+        A DB-level error (``sqlite3.OperationalError``: locked, no such table, disk) stops history writes for the rest
+        of the pass. Any other error (a non-finite mark, a bad row, a caller's open transaction) fails that row only."""
         book = self._book
         try:
             book = book or str(pos["book"])
             if self._down:
-                raise RuntimeError("history writes stopped for this pass after an earlier failure")
+                raise _Stopped("history writes stopped for this pass after a DB error")
+            if getattr(self._conn, "in_transaction", False):
+                # ``with conn:`` below would commit (or roll back) the caller's pending work: write nothing instead.
+                raise RuntimeError("the connection has an open transaction; history write skipped, left untouched")
+            value = _num(mark)
+            if value is None:
+                raise ValueError(f"mark {mark!r} is not a finite number")
             bid = ask = None
             peek = getattr(self._qp, "cached_quote", None)
             if callable(peek) and not verticals.is_vertical(pos):
@@ -89,18 +100,30 @@ class MarkRecorder:
                     bid, ask = _num(quote[0]), _num(quote[1])
             spot = _num(self._marker.held_spot(pos["symbol"])) if self._marker is not None else None
             with self._conn:
-                self._conn.execute(_INSERT, (book, int(pos["id"]), self._as_of, float(mark), bid, ask, spot,
-                                             self._feed))
+                self._conn.execute(_INSERT, (book, int(pos["id"]), self._as_of, value, bid, ask, spot, self._feed))
+        except _Stopped:
+            self.failed += 1
+            _count(book or "?", failed=1)
+            return
+        except sqlite3.OperationalError as e:   # the DB itself: stop for the pass (one attempt, not one per position)
+            self.failed += 1
+            _count(book or "?", failed=1)
+            self._down = True
+            log.warning("mark history write FAILED for %s #%s (%s) — history writes stop for the rest of this pass; "
+                        "marks and exits are unaffected", book, _id(pos), str(e)[:300])
+            return
         except Exception as e:  # noqa: BLE001 — telemetry: never a reason to block or change a mark or an exit
             self.failed += 1
             _count(book or "?", failed=1)
-            if not self._down:
-                self._down = True
-                log.warning("mark history write FAILED for %s #%s (%s) — history writes stop for the rest of this "
-                            "pass; marks and exits are unaffected", book, _id(pos), str(e)[:300])
+            log.warning("mark history write FAILED for %s #%s (%s) — this row only; marks and exits are unaffected",
+                        book, _id(pos), str(e)[:300])
             return
         self.written += 1
         _count(book, written=1)
+
+
+class _Stopped(Exception):
+    """A row skipped because an earlier DB error stopped this pass's history writes (counted, not re-logged)."""
 
 
 def _id(pos):

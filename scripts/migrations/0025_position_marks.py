@@ -17,7 +17,8 @@ decides anything reads it (exits, the gate, sizing, caps, the kill rule, stamps,
 * ``spot``: the underlying price, only when the pass already fetched it (a call's no-arbitrage bound); else NULL.
 * ``feed``: the mark provider's option feed when it names one (``indicative`` / ``opra``); else NULL.
 
-No backfill: the DB holds only the latest mark. Idempotent: guarded on the table's existence.
+No backfill: the DB holds only the latest mark. Idempotent and convergent: both statements are ``IF NOT EXISTS``
+(no early return), so a run killed between them, or two units applying it at once, end in the same schema.
 """
 
 from __future__ import annotations
@@ -26,10 +27,8 @@ import sqlite3
 
 
 def apply(conn: sqlite3.Connection) -> None:
-    if conn.execute("SELECT name FROM sqlite_master WHERE type='table' AND name='position_marks'").fetchone():
-        return
     conn.execute(
-        "CREATE TABLE position_marks ("
+        "CREATE TABLE IF NOT EXISTS position_marks ("
         " id INTEGER PRIMARY KEY,"
         " book TEXT NOT NULL,"
         " position_id INTEGER NOT NULL,"
@@ -40,4 +39,4 @@ def apply(conn: sqlite3.Connection) -> None:
         " spot REAL,"
         " feed TEXT)"
     )
-    conn.execute("CREATE INDEX ix_position_marks_pos ON position_marks(book, position_id, marked_at)")
+    conn.execute("CREATE INDEX IF NOT EXISTS ix_position_marks_pos ON position_marks(book, position_id, marked_at)")

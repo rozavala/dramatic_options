@@ -84,7 +84,7 @@ class BoundedMarker:
 
     def held_spot(self, symbol: str) -> float | None:
         """The underlying price this pass already fetched for ``symbol`` (a call's bound), else None. Never fetches:
-        it is what ``mark_history`` records beside a mark at no extra call (#593)."""
+        it is what the #593 mark history records beside a mark at no extra call."""
         return self._spots.get(str(symbol))
 
     def _checked(self, pos, mid: float, bound: float, what: str) -> float | None:

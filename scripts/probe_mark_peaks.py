@@ -5,11 +5,23 @@
     PYTHONPATH=. venv/bin/python scripts/probe_mark_peaks.py --rth-only   # only marks taken in the regular session
     PYTHONPATH=. venv/bin/python scripts/probe_mark_peaks.py --json
 
-Per position with recorded marks: entry premium (per share), peak mark and when, peak multiple, the current (open:
-latest stored mark) or realized (closed) multiple, and the ``bounded`` flag: a long put whose strike ÷ premium ≤ 10,
-or a debit vertical whose width ÷ debit ≤ 10 (it cannot reach the frozen 10× profit-take, so it leaves by the 21-DTE
-time-stop or at expiry; #590 Decision 6 reports it as its own class). ``--rth-only`` keeps marks taken on an NYSE
-trading day between 09:30 ET and the session close (the closed-market L2 ticks mark on stale quotes).
+Per position with recorded marks:
+
+* **peak** (the headline): the highest mark whose recorded bid clears ``convexity_exits.min_close_bid`` (the books'
+  own #537 sellability test, ``mark_bound.bid_clears_floor``), when, its bid/ask, and its multiple of entry. A mid with
+  no sellable bid behind it (a 0 / 8 opening quote marks 4.00) is not a peak anyone could have sold.
+* **mid peak**: the highest recorded mark regardless of bid, and its multiple, printed beside it.
+* **bid peak multiple**: the highest recorded bid ÷ entry (the best price a sell could have crossed to).
+* A vertical records no bid/ask (its mark is long mid − short mid), so its sellable peak is "quote unknown"; its mid
+  peak is still shown.
+* The current (open: latest stored mark) or realized (closed) multiple, and the ``bounded`` flag: a long put whose
+  strike ÷ premium, or a debit vertical whose width ÷ debit, is STRICTLY under ``convexity_exits.profit_take_multiple``
+  (it cannot reach the profit-take, so it leaves by the 21-DTE time-stop or at expiry; #590 Decision 6 reports it as its
+  own class; a position at exactly the multiple, the CCJ shape, can reach it and is counted separately).
+
+Closed-market and holiday ticks are recorded (the books mark on them) and are included unless ``--rth-only``, which
+keeps marks taken on an NYSE trading day from 09:30 ET to the session close (``nyse_calendar``; closed-market quotes
+are stale). Both config values are read from config.json (``convexity_exits``), as the books read them.
 
 Opens the journal with ``dashboard_data.connect_ro`` (a write raises). No network, no LLM, no file writes; stdout
 only. Keyless: never loads ``.env``. Paths come from config.json (run from the live checkout) or ``DRAMATIC_DB``.
@@ -28,10 +40,10 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from clock import ET  # noqa: E402
+from mark_bound import bid_clears_floor, min_close_bid_of  # noqa: E402
 from nyse_calendar import session_close  # noqa: E402
 from options_tradability import parse_osi  # noqa: E402
 
-BOUND_MULTIPLE = 10.0   # the frozen profit-take multiple (PREREG_THEMATIC_CONVEXITY §6a); bounded = max multiple ≤ it
 SESSION_OPEN = time(9, 30)
 
 # book → (table, the book filter on that table or None)
@@ -84,10 +96,24 @@ def _outcome_multiple(book: str, pos) -> tuple[str, float | None]:
     return "current", float(pos["mark"]) * 100.0 / entry_pc
 
 
-def report(conn, *, book: str | None = None, rth_only: bool = False) -> dict:
-    """Per-position peak rows for ``book`` (None: every book). Reads only."""
+def _multiple(value, entry_pc: float) -> float | None:
+    return float(value) * 100.0 / entry_pc if value is not None and entry_pc > 0 else None
+
+
+def _sellable(m, min_close_bid: float) -> bool:
+    try:
+        return bid_clears_floor(m["bid"], min_close_bid)
+    except (TypeError, ValueError):
+        return False
+
+
+def report(conn, *, min_close_bid: float, profit_take_multiple: float, book: str | None = None,
+           rth_only: bool = False) -> dict:
+    """Per-position peak rows for ``book`` (None: every book). Reads only. ``min_close_bid`` and
+    ``profit_take_multiple`` are ``convexity_exits``' (``main`` reads them from config)."""
+    base = {"rth_only": rth_only, "min_close_bid": min_close_bid, "profit_take_multiple": profit_take_multiple}
     if conn.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='position_marks'").fetchone() is None:
-        return {"error": "no position_marks table (migration 0025 not applied)", "positions": []}
+        return {**base, "error": "no position_marks table (migration 0025 not applied)", "positions": []}
     rows = []
     for name, (table, book_filter) in BOOKS.items():
         if book is not None and name != book:
@@ -108,20 +134,29 @@ def report(conn, *, book: str | None = None, rth_only: bool = False) -> dict:
             if pos is None:
                 continue
             entry_pc = float(pos["entry_premium_per_contract"])
-            peak = max(ms, key=lambda m: float(m["mark"]))   # the first time the peak was reached (ordered by time)
+            # max() keeps the FIRST row at the top value: ms is in time order, so the first time it was reached.
+            mid_peak = max(ms, key=lambda m: float(m["mark"]))
+            sellable = [m for m in ms if _sellable(m, min_close_bid)]
+            peak = max(sellable, key=lambda m: float(m["mark"])) if sellable else None
+            bids = [float(m["bid"]) for m in ms if m["bid"] is not None]
             kind, outcome = _outcome_multiple(name, pos)
             mm = max_multiple(pos)
             rows.append({
                 "book": name, "position_id": pid, "symbol": pos["symbol"], "contract": pos["contract_symbol"],
                 "status": pos["status"], "entry_premium": entry_pc / 100.0,
-                "peak_mark": float(peak["mark"]), "peak_marked_at": peak["marked_at"],
-                "peak_bid": peak["bid"], "peak_ask": peak["ask"],
-                "peak_multiple": (float(peak["mark"]) * 100.0 / entry_pc) if entry_pc > 0 else None,
+                "quote_known": any(m["bid"] is not None or m["ask"] is not None for m in ms),
+                "peak_mark": float(peak["mark"]) if peak else None,
+                "peak_marked_at": peak["marked_at"] if peak else None,
+                "peak_bid": peak["bid"] if peak else None, "peak_ask": peak["ask"] if peak else None,
+                "peak_multiple": _multiple(peak["mark"], entry_pc) if peak else None,
+                "mid_peak_mark": float(mid_peak["mark"]), "mid_peak_marked_at": mid_peak["marked_at"],
+                "mid_peak_multiple": _multiple(mid_peak["mark"], entry_pc),
+                "bid_peak_multiple": _multiple(max(bids), entry_pc) if bids else None,
                 "outcome": kind, "outcome_multiple": outcome,
-                "max_multiple": mm, "bounded": mm is not None and mm <= BOUND_MULTIPLE,
+                "max_multiple": mm, "bounded": mm is not None and mm < profit_take_multiple,
                 "marks": len(ms), "first_marked_at": ms[0]["marked_at"], "last_marked_at": ms[-1]["marked_at"],
             })
-    return {"rth_only": rth_only, "positions": rows}
+    return {**base, "positions": rows}
 
 
 def _f(x, fmt: str = "{:.2f}") -> str:
@@ -134,15 +169,30 @@ def render(rep: dict) -> str:
     rows = rep["positions"]
     if not rows:
         return "no recorded marks" + (" in the regular session" if rep.get("rth_only") else "")
-    head = (f"{'book':<13} {'id':>5} {'contract':<22} {'status':<7} {'entry':>7} {'peak':>7} {'peak_x':>7} "
-            f"{'peak_at':<25} {'out_x':>6} {'':<8} {'max_x':>6} {'bounded':<7} {'marks':>5}")
+    head = (f"{'book':<13} {'id':>5} {'contract':<22} {'status':<7} {'entry':>6} | {'peak':>6} {'peak_x':>6} "
+            f"{'bid':>6} {'ask':>6} {'peak_at':<25} | {'mid_peak':>8} {'mid_x':>6} {'bid_x':>6} | {'out_x':>6} "
+            f"{'':<8} {'max_x':>6} {'bounded':<7} {'marks':>5}")
     lines = [head]
     for r in rows:
+        if not r["quote_known"]:
+            sell = f"{'quote unknown':<57}"
+        elif r["peak_mark"] is None:
+            sell = f"{'no sellable bid':<57}"
+        else:
+            sell = (f"{_f(r['peak_mark']):>6} {_f(r['peak_multiple']):>6} {_f(r['peak_bid']):>6} "
+                    f"{_f(r['peak_ask']):>6} {r['peak_marked_at']:<25}")
         lines.append(f"{r['book']:<13} {r['position_id']:>5} {r['contract']:<22} {r['status']:<7} "
-                     f"{_f(r['entry_premium']):>7} {_f(r['peak_mark']):>7} {_f(r['peak_multiple']):>7} "
-                     f"{r['peak_marked_at']:<25} {_f(r['outcome_multiple']):>6} {r['outcome']:<8} "
-                     f"{_f(r['max_multiple'], '{:.1f}'):>6} {'yes' if r['bounded'] else 'no':<7} {r['marks']:>5}")
+                     f"{_f(r['entry_premium']):>6} | {sell} | {_f(r['mid_peak_mark']):>8} "
+                     f"{_f(r['mid_peak_multiple']):>6} {_f(r['bid_peak_multiple']):>6} | "
+                     f"{_f(r['outcome_multiple']):>6} {r['outcome']:<8} {_f(r['max_multiple'], '{:.1f}'):>6} "
+                     f"{'yes' if r['bounded'] else 'no':<7} {r['marks']:>5}")
     return "\n".join(lines)
+
+
+def _load_config() -> dict:
+    from config_loader import load_config
+
+    return load_config()
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -153,16 +203,18 @@ def main(argv: list[str] | None = None) -> int:
     args = ap.parse_args(argv)
 
     os.environ.setdefault("DRAMATIC_SKIP_DOTENV", "1")
-    from config_loader import load_config
     from dashboard_data import connect_ro, resolve_paths
 
-    paths = resolve_paths(load_config())
+    config = _load_config()
+    paths = resolve_paths(config)
     if not paths["db_exists"]:
         print(f"no database at {paths['db_path']}", file=sys.stderr)
         return 2
     conn = connect_ro(paths["db_path"])
     try:
-        rep = report(conn, book=args.book, rth_only=args.rth_only)
+        rep = report(conn, min_close_bid=min_close_bid_of(config),
+                     profit_take_multiple=float(config["convexity_exits"]["profit_take_multiple"]),
+                     book=args.book, rth_only=args.rth_only)
     finally:
         conn.close()
     print(json.dumps(rep, indent=2, sort_keys=True, default=str) if args.json else render(rep))

@@ -19,6 +19,7 @@ import ast
 import dataclasses
 import importlib.util
 import logging
+import re
 import sqlite3
 from datetime import UTC, datetime
 from pathlib import Path
@@ -118,6 +119,7 @@ def test_each_book_records_the_mark_it_stored(convexity_db, book):
                                     "ask": 0.60, "spot": SPOT, "feed": "indicative"}]
     assert chain.pulls == 1                                  # the bid came from the mark's own chain pull
     assert mark_history.drain_tally() == {book: (1, 0)}
+    assert not convexity_db.in_transaction                   # the writer leaves no transaction behind
 
 
 @pytest.mark.parametrize("book", BOOKS)
@@ -308,6 +310,61 @@ def test_after_one_failure_the_pass_stops_trying(caplog):
         "mark history write FAILED for shadow #1 (database is locked)")
 
 
+@pytest.mark.parametrize("book", BOOKS)
+@pytest.mark.parametrize("bad_tick", ["junk", "no_quote"])
+def test_a_rejected_or_unquoted_tick_does_not_write_the_old_mark_as_fresh(convexity_db, book, bad_tick):
+    """One good tick, then a tick whose mark is rejected (a $30 put quoted 0/80: mid 40 above its strike) or absent:
+    exactly one row, the good one. The stored mark stays (the book's own rule); history does not repeat it."""
+    pid = _book(convexity_db, book, contract=PUT, kind="P", strike=30.0)
+    _pass(convexity_db, book, _qp({PUT: (0.20, 0.30)})[0])
+    res = _pass(convexity_db, book, _qp({PUT: (0.0, 80.0)} if bad_tick == "junk" else {})[0])
+    assert (res.marked, res.unmarked) == (0, 1)
+    assert [(r["position_id"], r["mark"]) for r in _hist(convexity_db)] == [(pid, 0.25)]
+
+
+@pytest.mark.parametrize("path, write", [("monitor.py", "state.mark_convexity_position(conn, pid, mark=mid"),
+                                         ("shadow_book.py", "state.mark_shadow_position(conn, pid, mark=mid"),
+                                         ("fixed_basket.py", "state.mark_fixed_basket_position(conn, pid, mark=mid")])
+def test_record_follows_the_books_own_mark_write(path, write):
+    """The row is written only after (so only when) the book stored the mark: the record call is the first statement
+    after ``res.marked += 1``, which follows the mark write."""
+    src = (ROOT / path).read_text()
+    at = src.index(write)
+    assert src.count("history.record(pos, mid)") == 1
+    tail = src[at:].splitlines()
+    assert tail[1].strip() == "res.marked += 1" and tail[2].strip().startswith("history.record(pos, mid)")
+
+
+def test_a_caller_with_an_open_transaction_keeps_it_untouched(convexity_db, caplog):
+    """The writer's ``with conn:`` would commit (or roll back) a caller's pending work. With a transaction open it does
+    not write at all: a counted failure, the caller's transaction still open and its uncommitted row still there."""
+    pid = _book(convexity_db, "real")
+    convexity_db.execute("UPDATE convexity_positions SET mark = 9.99 WHERE id = ?", (pid,))   # opens a transaction
+    assert convexity_db.in_transaction
+    rec = mark_history.MarkRecorder(convexity_db, book="real", as_of=AS_OF, quote_provider=None)
+    with caplog.at_level(logging.WARNING, logger="mark_history"):
+        rec.record(convexity_db.execute("SELECT * FROM convexity_positions WHERE id=?", (pid,)).fetchone(), 0.5)
+    assert convexity_db.in_transaction and (rec.written, rec.failed) == (0, 1)
+    assert convexity_db.execute("SELECT COUNT(*) FROM position_marks").fetchone()[0] == 0
+    convexity_db.rollback()                                             # the caller still owns it
+    assert convexity_db.execute("SELECT mark FROM convexity_positions WHERE id=?", (pid,)).fetchone()[0] is None
+    assert any("open transaction" in r.getMessage() for r in caplog.records)
+
+
+def test_a_non_db_error_is_counted_per_row_and_the_pass_goes_on(convexity_db, caplog):
+    """Only a DB-level error (sqlite3.OperationalError: locked, no table, disk) stops the pass's writes. A bad value (a
+    NaN mark) fails that row alone; the good marks after it are still recorded."""
+    rows = [convexity_db.execute("SELECT * FROM convexity_positions WHERE id=?", (_book(convexity_db, "real"),))
+            .fetchone() for _ in range(3)]
+    rec = mark_history.MarkRecorder(convexity_db, book="real", as_of=AS_OF, quote_provider=None)
+    with caplog.at_level(logging.WARNING, logger="mark_history"):
+        for row, mark in zip(rows, (float("nan"), 0.5, 0.6), strict=True):
+            rec.record(row, mark)
+    assert (rec.written, rec.failed) == (2, 1)
+    assert [r["mark"] for r in _hist(convexity_db)] == [0.5, 0.6]
+    assert not convexity_db.in_transaction
+
+
 def test_the_cycle_tally_warns_with_counts_on_failure_and_informs_otherwise(caplog):
     with caplog.at_level(logging.INFO, logger="mark_history"):
         mark_history._count("real", written=3)
@@ -347,6 +404,40 @@ def test_migration_0025_is_idempotent_and_indexed():
     assert conn.execute("SELECT COUNT(*) FROM position_marks").fetchone()[0] == 1
     (idx,) = conn.execute("SELECT sql FROM sqlite_master WHERE type='index' AND tbl_name='position_marks'").fetchall()
     assert "(book, position_id, marked_at)" in idx[0]
+
+
+def test_migration_0025_converges_after_a_kill_between_its_statements():
+    """Killed after CREATE TABLE, before CREATE INDEX: the re-run creates the index (no early return on the table)."""
+    conn = sqlite3.connect(":memory:")
+    mig = _load(ROOT / "scripts" / "migrations" / "0025_position_marks.py")
+    mig.apply(conn)
+    conn.execute("DROP INDEX ix_position_marks_pos")
+    mig.apply(conn)
+    assert conn.execute("SELECT COUNT(*) FROM sqlite_master WHERE type='index' AND name='ix_position_marks_pos'"
+                        ).fetchone()[0] == 1
+
+
+def test_migration_0025_converges_when_two_units_apply_it(tmp_path):
+    """Two units starting at once: both see 25 pending, one applies it first; the second's apply must not fail."""
+    path = tmp_path / "two.db"
+    mig = _load(ROOT / "scripts" / "migrations" / "0025_position_marks.py")
+    a, b = sqlite3.connect(path), sqlite3.connect(path)
+
+    class _Interleaved:
+        """``b``, with unit ``a``'s whole apply landing right after ``b``'s first statement (the race window)."""
+        first = True
+
+        def execute(self, *args):
+            cur = b.execute(*args)
+            if _Interleaved.first:
+                _Interleaved.first = False
+                with a:
+                    mig.apply(a)
+            return cur
+
+    with b:
+        mig.apply(_Interleaved())                                       # an existence check then CREATE raises here
+    assert b.execute("SELECT COUNT(*) FROM sqlite_master WHERE tbl_name='position_marks'").fetchone()[0] == 2
 
 
 def test_the_deploy_runner_applies_0025_once_on_an_empty_db(tmp_path, monkeypatch, capsys):
@@ -405,6 +496,10 @@ def test_only_the_mark_passes_import_the_writer_and_only_to_write():
         used = {n.attr for n in ast.walk(tree) if isinstance(n, ast.Attribute)
                 and isinstance(n.value, ast.Name) and n.value.id == "mark_history"}
         assert used <= WRITER_API, (rel, used)
+        # Nor may the pass read the recorder's own counts.
+        counts = [ast.unparse(n) for n in ast.walk(tree) if isinstance(n, ast.Attribute)
+                  and n.attr in ("written", "failed") and isinstance(n.value, ast.Name) and n.value.id == "history"]
+        assert counts == [], (rel, counts)
         # A recorder's ``record`` is only ever a bare statement: its (None) result can't feed a decision.
         for n in ast.walk(tree):
             if isinstance(n, ast.Call) and isinstance(n.func, ast.Attribute) and n.func.attr == "record" \
@@ -412,3 +507,36 @@ def test_only_the_mark_passes_import_the_writer_and_only_to_write():
                 parents = [s for s in ast.walk(tree) if isinstance(s, ast.Expr) and s.value is n]
                 assert parents, (rel, ast.unparse(n))
     assert importers == IMPORT_ALLOWED
+
+
+# Text-level tripwires (not proof: a determined indirection can evade any text check). They catch the plain ways a
+# decision module could reach the writer or the table: an aliased or from-import, getattr / importlib by name, and a
+# name pieced together from string literals ("mark_" + "history").
+ALLOWED_TOKENS = ("import mark_history\n", "mark_history.MarkRecorder(", "mark_history.log_cycle_tally(")
+
+
+def _squash(text: str) -> str:
+    """Drop quotes, ``+``, whitespace and parentheses, so a name split across string literals joins back up."""
+    return re.sub(r"""["'+\s()\\]""", "", text)
+
+
+def test_the_four_mark_pass_files_name_the_writer_only_to_import_build_and_tally():
+    for rel in sorted(IMPORT_ALLOWED):
+        text = (ROOT / rel).read_text()
+        assert "position_marks" not in _squash(text), rel
+        rest = text
+        for tok in ALLOWED_TOKENS:
+            rest = rest.replace(tok, "")
+        assert "mark_history" not in rest and "mark_history" not in _squash(rest), rel
+        assert text.count("import mark_history\n") == 1, rel
+
+
+def test_no_other_runtime_file_names_the_writer_or_the_table_at_all():
+    offenders = []
+    for p in _runtime_py():
+        rel = str(p.relative_to(ROOT))
+        if rel in IMPORT_ALLOWED or rel in TABLE_ALLOWED:
+            continue
+        squashed = _squash(p.read_text())
+        offenders += [(rel, name) for name in ("mark_history", "position_marks") if name in squashed]
+    assert offenders == []
