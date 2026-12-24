@@ -30,6 +30,7 @@ from dataclasses import dataclass, field
 from datetime import date, datetime
 
 import clusters
+import mark_history
 import restricted as restricted_list
 import state
 import verticals
@@ -422,6 +423,8 @@ def mark_fixed_basket_positions(
     as_of_iso = now.isoformat()
     res = FixedBasketMonitorResult()
     marker = BoundedMarker(quote_provider, underlying_price_of, book=f"3A/3B({book or 'all'})")   # #533
+    history = mark_history.MarkRecorder(conn, book=None, as_of=as_of_iso, quote_provider=quote_provider,
+                                        marker=marker)   # #593: each row's own book; telemetry only, never raises
 
     for pos in state.open_fixed_basket_positions(conn, book):
         pid = int(pos["id"])
@@ -461,6 +464,7 @@ def mark_fixed_basket_positions(
             continue
         state.mark_fixed_basket_position(conn, pid, mark=mid, as_of=as_of_iso)
         res.marked += 1
+        history.record(pos, mid)   # #593
 
         if entry_pc > 0 and mid * CONTRACT_MULTIPLIER >= profit_mult * entry_pc:
             # #537: an unsellable bid → not acted on this tick

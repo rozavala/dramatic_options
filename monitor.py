@@ -18,6 +18,7 @@ import math
 from dataclasses import dataclass, field
 from datetime import date, datetime
 
+import mark_history
 import sentinel_scoring
 import state
 import verticals
@@ -213,6 +214,8 @@ def monitor_positions(
     res = MonitorResult(mark_only_cause=mark_only_cause)
     real_submit = broker is not None and not dry_run and not mark_only
     marker = BoundedMarker(quote_provider, underlying_price_of, book="real")   # #533: no mark above its bound
+    history = mark_history.MarkRecorder(conn, book="real", as_of=as_of_iso, quote_provider=quote_provider,
+                                        marker=marker)   # #593: telemetry only, never raises, nothing reads it
 
     # 0. Reconcile in-flight SELL_TO_CLOSE orders first (fill → closed at the real fill, terminal →
     #    reopen, expiry-while-closing → cancel + intrinsic). Closing positions are NOT re-evaluated
@@ -265,6 +268,7 @@ def monitor_positions(
             continue
         state.mark_convexity_position(conn, pid, mark=mid, as_of=as_of_iso)
         res.marked += 1
+        history.record(pos, mid)   # #593
 
         # 3. Profit-take: mark ≥ profit_mult × entry (per-contract basis), on a sellable bid (#537: bid ≥ min_close_bid;
         #    a vertical's long leg). An unsellable trigger is not acted on this tick — no sell, no orphan, and no

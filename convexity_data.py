@@ -161,6 +161,13 @@ class AlpacaQuoteProvider:
         self.tripped = False
         self.skipped = 0
 
+    def cached_quote(self, contract_symbol: str) -> tuple | None:
+        """The ``(bid, ask)`` this run's chain pull already holds for the contract, or None. A cache read only: it
+        never pulls a chain and counts nothing (#593: the mark history records the quote beside the mark it made)."""
+        info = parse_osi(contract_symbol)
+        q = self._cache.get(info["root"], {}).get(contract_symbol) if info else None
+        return None if q is None else (q[0], q[1])
+
     def _underlying_quotes(self, underlying: str) -> dict[str, tuple[float | None, float | None]]:
         if underlying in self._cache:
             return self._cache[underlying]
