@@ -347,6 +347,11 @@ The real book sells at the bid if one is sellable; otherwise the position is orp
 - 3A: the same timing;
 - real: 1 after 01-15 and **5 after 06-25**.
 
+*Pointer (2026-12-25, added; the text above is unchanged):* the operator decided on #586 that corporate-action
+settlements count as resolved for the stand-down rule. With the two delisted-name rows (ATKR, IRDM, both 0×) the
+shadow book reads 33 after 02-26, not 31; the crossing date is unchanged. See PREREG_THEMATIC_CONVEXITY §6 (dated
+note 2026-12-25 under Decision 4) and `records/2026-12-25_corporate_action_settlement.md`.
+
 So T4's null-book legs (≥ 30 each) are met around 02-26, and its real leg (≥ 5 across ≥ 2 exit paths) around 06-25.
 
 **What each batch can and cannot tell us:**

@@ -119,8 +119,10 @@ quote on a contract whose underlying was halted before the open was never a trad
 ## The real book: flagged and paged, never booked by the journal
 
 The same rule covers the real book, conservatively: the journal must never claim a close the venue has not made. A real
-position on a register name past its delisting date is left OPEN, is not marked and not exited (its old contract symbol
-no longer trades), is counted on a `Monitor: corporate_action_flagged=N` WARNING line, logged per row and paged once per ET
+position on a register name past its delisting date is left OPEN, is not marked and not exited (after a real
+delisting its old contract symbol no longer trades; but an entry whose date is typed too early for a name that still
+trades also turns that position's marks and exits off, with a daily page, until the entry is corrected; the control
+is the operator's review of the dated register PR), is counted on a `Monitor: corporate_action_flagged=N` WARNING line, logged per row and paged once per ET
 day ("CORPORATE ACTION ON A REAL POSITION (NOT BOOKED)"). The operator books it by hand once the venue shows it.
 
 **Said plainly: the system never books a flagged real position.** Until the operator books it by hand, it keeps its
@@ -171,16 +173,20 @@ record-segmenting: the first books nothing, the second is telemetry. `frame_vers
   no corporate action here.
 - **Resolved counts:** each null book gains two resolved rows (one ATKR, one IRDM), all at 0×: shadow +2 (#18, #26),
   3A +2 (#47, #56), 3B +2 (#17, #27). On today's live DB no null row has resolved yet, so these would be the first.
-- **Whether they count toward the stand-down rule and T4: operator's choice pending; both figures are reported.** The
-  2026-12-22 strategy review counted resolved positions "excluding the delisted names". Whether corporate-action
-  settlements count toward the stand-down rule's "shadow ≥ 30 resolved" and its pooled multiple (Decision 4), and
-  toward T4 condition (2)'s null-book counts, is put to the operator; this record does not decide it. Until they
-  answer, every place those rules are read shows both figures: `tail_report` carries `shadow_all` and
-  `shadow_all_excl_corporate_action` (and each 3A/3B tail and its `_excl_corporate_action` twin); the dashboard API's
-  T4 condition (2) detail shows the counts without them beside the counts with them; and the pooled multiple, which
-  no function computes today, is read for both by the query under "Verify after the deploy". Decision 1 (a 10× close
-  in any book) is unaffected either way: these are not profit-takes and all six settle at 0×. The real leg of T4
-  (≥ 5 across ≥ 2 exit paths) is unchanged: the real book books none.
+- **Counting toward the stand-down rule: decided by the operator, 2026-12-25** ("Yes" to the question put to them;
+  recorded on #586, its last comment that day). Corporate-action settlements **count as resolved positions** wherever
+  the 2026-12-22 stand-down rule (Decision 4) reads the comparison books: the "shadow ≥ 30 resolved" count and the
+  pooled resolved multiple. Their reason: these are real outcomes of the strategy's bets. Both figures keep being
+  reported (`tail_report`'s `shadow_all` and `shadow_all_excl_corporate_action`, each 3A/3B tail and its twin, and the
+  with/without count + pooled query under "Verify after the deploy"). The 12-22 review counted "excluding the delisted
+  names"; with these two rows the shadow book reads 33 resolved after the 02-26 batch, not 31, and the ≥ 30 crossing
+  date (02-26) is unchanged. The dated note under the 12-22 decisions in PREREG_THEMATIC_CONVEXITY §6 carries this.
+- **T4: nothing changes, both figures reported.** The operator's word covers the stand-down rule only. What the code
+  reads for T4 today (`dashboard_data.t4_scoreboard`): condition (2) shows the resolved counts of the real, shadow and
+  3A books, with the counts excluding corporate-action settlements beside them when they differ; condition (4) reads
+  the real book's resolved positions only. The real book books no corporate-action settlement, so its counts are
+  unaffected. Whether settlements count toward any null-book leg of T4 is not decided here.
+- Decision 1 (a 10× close in any book) is unaffected: these are not profit-takes and all six settle at 0×.
 
 ## Readers of `exit_reason` and of null-book outcomes, decided one by one
 

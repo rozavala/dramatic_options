@@ -50,9 +50,11 @@ The header's absence is itself a signal.
     on a venue read is #596: an adjusted contract trades under a new root). Until hand-booked it keeps its slot, its
     cluster budget and its last mark in the drawdown figure, also past expiry (main would book `expiry`). No real
     position is on a delisted name.
-  - **Counting toward the stand-down rule and T4 (≥ 30 resolved, pooled multiple): operator's choice pending.** The
-    12-22 review counted "excluding the delisted names"; both figures are reported until the operator answers. Each
-    null book gains two resolved rows, all 0×.
+  - **Operator word 2026-12-25 ("Yes", recorded on #586): the settlements COUNT as resolved** wherever the 12-22
+    stand-down rule reads the comparison books (the "shadow ≥ 30 resolved" count and the pooled resolved multiple):
+    they are real outcomes of the strategy's bets. Both figures keep being reported. Shadow reads 33 resolved after
+    02-26, not 31; the crossing date is unchanged. T4: nothing changes, both figures reported. Each null book gains
+    two resolved rows, all 0×.
   - **Stamp:** `model_mix.null_exits` → `closed_tick_mark_only_v1+sellable_bid_pt_v1+corporate_action_settlement_v1`
     from the Mon 01-04 L1. No `frame_version` or `data_feed` move. The kill rule (real book only) and every frozen number
     are unchanged.
