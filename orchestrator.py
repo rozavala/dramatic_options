@@ -36,6 +36,7 @@ import discovery
 import drawdown_warn
 import fixed_basket
 import fundamentals_staleness
+import mark_history
 import marker_refresh
 import notify
 import sentinels
@@ -1325,6 +1326,10 @@ def run_once(cli_live: bool = False, demo: bool = False, monitor_only: bool = Fa
             except Exception as e:  # noqa: BLE001 — fail-soft: the gate null never breaks the cycle
                 log.warning("no-gate 3A mark pass failed (non-fatal): %s", e)
                 notify.send("Fixed-basket 3A mark failed (non-fatal)", str(e))
+
+        # 1c'. #593: one line for this cycle's mark-history writes across every book (real, shadow, 3A, 3B): INFO, or a
+        #      WARNING with the counts when any write failed. Telemetry only; never raises.
+        mark_history.log_cycle_tally()
 
         # 1d. Drawdown pages (#355/#366 warn, #370 kill-rule trip; operator: L1 + L2) — right after the monitor
         #     pass, so it reads the marks this cycle just wrote. Runs in L1 and in every L2 --monitor tick (a

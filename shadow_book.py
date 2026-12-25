@@ -33,6 +33,7 @@ from dataclasses import dataclass, field
 from datetime import date, datetime
 
 import clusters
+import mark_history
 import restricted as restricted_list
 import state
 import verticals
@@ -339,6 +340,8 @@ def mark_shadow_positions(
     as_of_iso = now.isoformat()
     res = ShadowMonitorResult()
     marker = BoundedMarker(quote_provider, underlying_price_of, book="shadow")   # #533: no mark above its bound
+    history = mark_history.MarkRecorder(conn, book="shadow", as_of=as_of_iso, quote_provider=quote_provider,
+                                        marker=marker)   # #593: telemetry only, never raises, nothing reads it
 
     for pos in state.open_shadow_positions(conn):
         pid = int(pos["id"])
@@ -380,6 +383,7 @@ def mark_shadow_positions(
             continue
         state.mark_shadow_position(conn, pid, mark=mid, as_of=as_of_iso)
         res.marked += 1
+        history.record(pos, mid)   # #593
 
         # 3. Profit-take, then 4. time-stop — identical thresholds to the real monitor.
         if entry_pc > 0 and mid * CONTRACT_MULTIPLIER >= profit_mult * entry_pc:

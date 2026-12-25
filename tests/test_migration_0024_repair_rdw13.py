@@ -193,10 +193,12 @@ def test_the_runner_picks_it_up_once(tmp_path, monkeypatch, capsys):
     assert "Applying 0024_repair_rdw13_phantom_close.py" in out and "position #13 RDW270521P00006000 reopened" in out
 
     conn = state.connect(path)
-    assert conn.execute("SELECT MAX(version) FROM schema_version").fetchone()[0] == 24
+    # 24 is recorded (later migrations, e.g. 0025, apply after it in the same run)
+    assert 24 in {r[0] for r in conn.execute("SELECT version FROM schema_version")}
     row = conn.execute("SELECT status, realized_pnl FROM convexity_positions WHERE id = 13").fetchone()
     assert (row["status"], row["realized_pnl"]) == ("open", None)
     conn.close()
 
     assert runner.main() == 0                                          # recorded: never applied twice
-    assert "Migrations up to date (version 24)" in capsys.readouterr().out
+    again = capsys.readouterr().out
+    assert "Migrations up to date" in again and "0024" not in again
