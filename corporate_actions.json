@@ -1,0 +1,15 @@
+{
+  "_comment": "Corporate-action register (#586; operator word 2026-12-25, settlement option A; PREREG_FIXED_BASKET_NULL conformance note 2026-12-25). One entry per name delisted through an acquisition: the delisting date (the merger's completion, when trading ended), the per-share consideration (cash_per_share, plus acquirer_shares_per_share of the acquirer for a mixed deal), and the source filings. DATA, not inference: each figure is copied from a primary filing and the entry is reviewed by the operator in its PR; nothing writes this file at runtime. A null-book position on an entry's symbol settles on the delisting date at intrinsic against cash + ratio x the acquirer's close on that date (corporate_actions.py); a real-book position is flagged and paged, never booked by the journal alone. A held name the listing guard sees delisted with no entry here is a WARNING and stays open. ATKR (Atkore, taken private, 25-NSE 2026-10-19) is NOT entered: its per-share cash price was not verified from a primary filing when this register was built (2026-12-25); add it by a dated edit from the 2026-10-19 8-K (accession 0001666138-26-000041, Item 2.01).",
+  "deals": [
+    {
+      "symbol": "IRDM",
+      "delisting_date": "2026-12-17",
+      "cash_per_share": 27.00,
+      "acquirer": "RKLB",
+      "acquirer_shares_per_share": 0.4000,
+      "source": "8-K 0000950103-26-019386 (2026-12-17, Item 2.01: merger with Rocket Lab completed; each Iridium common share converted into $27.00 cash plus 0.4000 Rocket Lab common shares); Form 25-NSE 0001354457-26-001208 (2026-12-17, Nasdaq, common stock)",
+      "record": "records/2026-12-19_irdm_removal.md",
+      "entered": "2026-12-25"
+    }
+  ]
+}

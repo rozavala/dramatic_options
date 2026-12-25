@@ -856,6 +856,38 @@ def close_shadow_position(
         )
 
 
+_SETTLE_TABLES = ("shadow_positions", "fixed_basket_positions")
+
+
+def settle_null_position(
+    conn: sqlite3.Connection, table: str, position_id: int, *, exit_price: float, realized_pnl: float,
+    realized_multiple: float, reason: str, closed_at: str, booked_at: str,
+) -> int:
+    """Close an OPEN null-book row at a corporate-action settlement (#586): ``closed_at`` is the event's date (the
+    delisting date's close), ``marked_at`` the booking time, so a late booking is visible on the row. Guarded by
+    ``status = 'open'`` (idempotent: a closed or voided row is never touched). Returns the rows updated (0 or 1).
+    Null books only; the real book never books a corporate action here."""
+    if table not in _SETTLE_TABLES:
+        raise ValueError(f"settle_null_position: not a null-book table: {table!r}")
+    with conn:
+        cur = conn.execute(
+            f"UPDATE {table} SET status = 'closed', mark = ?, realized_pnl = ?, realized_multiple = ?, "
+            "exit_reason = ?, closed_at = ?, marked_at = ? WHERE id = ? AND status = 'open'",
+            (float(exit_price), float(realized_pnl), float(realized_multiple), reason, closed_at, booked_at,
+             position_id),
+        )
+    return int(cur.rowcount)
+
+
+def _ca_clause(without_corporate_action: bool) -> str:
+    """``AND exit_reason IS NOT 'corporate_action_settlement'`` when asked (#586: every read can show results with and
+    without the corporate-action settlements)."""
+    if not without_corporate_action:
+        return ""
+    from corporate_actions import EXIT_REASON
+    return f" AND COALESCE(exit_reason, '') != '{EXIT_REASON}'"
+
+
 def _in_frame_clause(in_frame_only: bool) -> str:
     """``AND NOT <outside-frame>`` when asked (issue #276: the legacy wrong-side positions are TAGGED, never
     deleted; every tail read is shown with and without them). Lazy import keeps state.py's graph unchanged."""
@@ -865,15 +897,18 @@ def _in_frame_clause(in_frame_only: bool) -> str:
     return f" AND NOT {OUTSIDE_FRAME_SQL}"
 
 
-def shadow_realized_multiples(conn: sqlite3.Connection, *, in_frame_only: bool = False) -> dict[str, list[float]]:
+def shadow_realized_multiples(conn: sqlite3.Connection, *, in_frame_only: bool = False,
+                              without_corporate_action: bool = False) -> dict[str, list[float]]:
     """Closed shadow positions' per-position realized multiples, grouped by ``origin`` (the TAIL
     substrate — refinement #2: a convex book's value is in the tail, and the brain-off book is larger,
     so compare per-position multiples, never an aggregate book total). ``in_frame_only`` drops the
-    wrong-side (ITM/ATM) positions — the "without" read of issue #276."""
+    wrong-side (ITM/ATM) positions — the "without" read of issue #276. ``without_corporate_action`` drops the
+    corporate-action settlements (#586)."""
     out: dict[str, list[float]] = {}
     for r in conn.execute(
         "SELECT origin, realized_multiple FROM shadow_positions "
-        "WHERE status = 'closed' AND realized_multiple IS NOT NULL" + _in_frame_clause(in_frame_only) + " ORDER BY id"
+        "WHERE status = 'closed' AND realized_multiple IS NOT NULL" + _in_frame_clause(in_frame_only)
+        + _ca_clause(without_corporate_action) + " ORDER BY id"
     ):
         out.setdefault(str(r["origin"]), []).append(float(r["realized_multiple"]))
     return out
@@ -1006,12 +1041,14 @@ def close_fixed_basket_position(
 
 
 def fixed_basket_realized_multiples(conn: sqlite3.Connection, book: str | None = None, *,
-                                   in_frame_only: bool = False) -> dict[str, list[float]]:
+                                   in_frame_only: bool = False,
+                                   without_corporate_action: bool = False) -> dict[str, list[float]]:
     """Closed positions' per-position realized multiples, grouped by `book` (the tail substrate for
     `shadow − 3A` etc.). `book=None` → all books. Compared on the TAIL (PREREG §5), never an aggregate.
-    `in_frame_only` drops the wrong-side positions (issue #276's "without" read)."""
+    `in_frame_only` drops the wrong-side positions (issue #276's "without" read); `without_corporate_action` drops
+    the corporate-action settlements (#586)."""
     out: dict[str, list[float]] = {}
-    frame = _in_frame_clause(in_frame_only)
+    frame = _in_frame_clause(in_frame_only) + _ca_clause(without_corporate_action)
     if book is None:
         q = ("SELECT book, realized_multiple FROM fixed_basket_positions "
              "WHERE status='closed' AND realized_multiple IS NOT NULL" + frame + " ORDER BY id")

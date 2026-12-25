@@ -30,6 +30,7 @@ from dataclasses import dataclass, field
 from datetime import date, datetime
 
 import clusters
+import corporate_actions
 import mark_history
 import restricted as restricted_list
 import state
@@ -77,6 +78,9 @@ class FixedBasketMonitorResult:
     unmarked: int = 0
     deferred: int = 0   # #477: a triggered profit-take/time-stop left open on a mark-only (closed-market) tick
     pt_unsellable_bid: int = 0   # #537: a profit-take triggered with its bid under min_close_bid, not acted on (open)
+    ca_settled: int = 0     # #586: closed at a corporate-action settlement (the deal consideration)
+    ca_unsettled: int = 0   # #586: a settlement due whose consideration could not be read (left open)
+    ca_notes: list[str] = field(default_factory=list)   # #586: one run-note text per settlement
 
 
 def _origin_of(theme: Theme) -> str:
@@ -401,6 +405,7 @@ def _intrinsic_value(kind: str, strike: float, underlying_price: float | None) -
 def mark_fixed_basket_positions(
     *, conn, clock: Clock, quote_provider: QuoteProvider, config: dict, underlying_price_of=None,
     book: str | None = None, mark_only: bool = False, mark_only_cause: str = "market closed",
+    settler: corporate_actions.Settler | None = None,
 ) -> FixedBasketMonitorResult:
     """Mark + apply the SAME deterministic exits (profit-take / time-stop / expiry) as the real/shadow
     monitors (identical `convexity_exits` thresholds, so exits cannot drift). Always books in-DB at the
@@ -413,7 +418,10 @@ def mark_fixed_basket_positions(
 
     A profit-take needs a sellable bid (#537, ``mark_bound.sellable_bid``: bid ≥ ``convexity_exits.min_close_bid``):
     one triggered on an unsellable quote is not booked that tick (counted ``pt_unsellable_bid``, row left open) — the
-    real book's own rule, so a null book never books a profit-take the real book could not sell."""
+    real book's own rule, so a null book never books a profit-take the real book could not sell.
+
+    ``settler`` (#586): as ``shadow_book.mark_shadow_positions`` — a row on a corporate-action register name past its
+    delisting date settles first at the deal consideration; one whose value cannot be read stays open."""
     exits = config.get("convexity_exits", {})
     profit_mult = float(exits.get("profit_take_multiple", 10.0))
     time_stop_dte = int(exits.get("time_stop_dte", 21))
@@ -434,6 +442,19 @@ def mark_fixed_basket_positions(
         total_premium = float(pos["total_premium"])
         expiry = _parse_date(pos["expiry"])
         dte = (expiry - today).days if expiry else None
+
+        # Corporate action (#586): a name delisted through an acquisition settles at the deal consideration.
+        ca = corporate_actions.settle_null_row(conn, pos, table="fixed_basket_positions", settler=settler,
+                                               booked_at=as_of_iso, label=f"3A/3B({pos['book']})")
+        if ca.outcome == "settled":
+            res.ca_settled += 1
+            res.closed += 1
+            res.ca_notes.append(ca.note)
+            continue
+        if ca.outcome == "unsettled":
+            res.ca_unsettled += 1
+            res.ca_notes.append(ca.note)
+            continue
 
         if expiry is not None and today >= expiry:
             try:
@@ -514,6 +535,10 @@ def tail_report(conn) -> dict[str, dict]:
     # Issue #276: each book again WITHOUT the tagged wrong-side positions ("with / without", never deleted).
     report.update({f"nogate_{book}_in_frame": tail_summary(ms)
                    for book, ms in state.fixed_basket_realized_multiples(conn, in_frame_only=True).items()})
+    # #586: each book again WITHOUT the corporate-action settlements (a book with only those reads n=0).
+    excl = state.fixed_basket_realized_multiples(conn, without_corporate_action=True)
+    report.update({f"nogate_{book}_excl_corporate_action": tail_summary(excl.get(book, []))
+                   for book in state.fixed_basket_realized_multiples(conn)})
     return report
 
 

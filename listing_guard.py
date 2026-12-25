@@ -40,7 +40,10 @@ lags, which is the wrong property for a live check. A same-day filing that EDGAR
 ``acceptanceDateTime`` is stamped by the ``filingDate T20:00Z`` fallback, so a run before 20:00 UTC sees it the next day.
 
 **Telemetry and paging only.** Nothing here closes a position, vetoes an entry, edits the universe or changes a
-slate: removal stays the operator's dated act (PREREG_UNIVERSE_CURATION §3). It runs after entries are decided,
+slate: removal stays the operator's dated act (PREREG_UNIVERSE_CURATION §3). A HELD name (real or null book) with a
+delisting or venue-inactive hit and no entry in the corporate-action register (``corporate_actions.json``, #586) is a
+WARNING and is named in the run note (``register_needed=``): its positions stay open and unsettled until the operator
+adds a dated entry. The guard never writes the register. It runs after entries are decided,
 inside a wall-clock budget so a slow SEC can never push the L1 unit past its ``TimeoutStartSec``.
 
 Fail-SOFT, never fail-SILENT: a name whose source fails, has no CIK, or is not reached inside the budget is counted
@@ -328,13 +331,28 @@ def latest_per_class(hits: list[Hit]) -> list[Hit]:
     return [best[k] for k in CLASSES if k in best]
 
 
+def _register_symbols() -> set[str] | None:
+    """The corporate-action register's symbols, or None when it cannot be read (reported, never raised)."""
+    try:
+        import corporate_actions
+
+        return set(corporate_actions.load_register())
+    except Exception as e:  # noqa: BLE001 — the guard reports; a broken register is its own WARNING
+        log.warning("listing guard: corporate-action register unreadable: %s", e)
+        return None
+
+
 def dispose(conn, result: GuardResult, roles: dict[str, set[str]], *, as_of: datetime, run_id: int | None,
-            notify_send: Callable[..., Any]) -> str:
-    """Log, page held names, note universe/sentinel hits on the run. Returns the status line."""
+            notify_send: Callable[..., Any], register: set[str] | None = None) -> str:
+    """Log, page held names, note universe/sentinel/held hits on the run. Returns the status line.
+
+    ``register``: the corporate-action register's symbols (None: unreadable). A held name with a delisting or venue
+    hit that is not in it is a WARNING and is listed as ``register_needed=`` (#586)."""
     by_sym: dict[str, list[Hit]] = {}
     for h in result.hits:
         by_sym.setdefault(h.symbol, []).append(h)
     noted: list[str] = []
+    needed: list[str] = []
     paged = 0
     for sym in sorted(by_sym):
         hits = by_sym[sym]
@@ -346,9 +364,18 @@ def dispose(conn, result: GuardResult, roles: dict[str, set[str]], *, as_of: dat
                 paged += page_held(conn, sym, hits, as_of=as_of, notify_send=notify_send)
             except Exception as e:  # noqa: BLE001 — a paging failure is logged, never raised into the cycle
                 log.warning("listing guard: page for %s failed: %s", sym, e)
-        if r & {"universe", "sentinel", "real"}:
-            noted.append(f"{sym}({'/'.join(sorted(r & {'universe', 'sentinel', 'real'}))}) {desc}")
+        if r & {"universe", "sentinel", "real", "null"}:   # null (#586): the stale-mark WARNING reads the reason here
+            noted.append(f"{sym}({'/'.join(sorted(r & {'universe', 'sentinel', 'real', 'null'}))}) {desc}")
+        if r & {"real", "null"} and any(h.klass in ("delisting", "venue") for h in hits) and (
+                register is None or sym not in register):
+            needed.append(sym)
+            log.warning("listing guard: held %s [%s] is delisted or venue-inactive and has NO corporate-action "
+                        "register entry%s — its positions stay open and unsettled; add a dated entry to "
+                        "corporate_actions.json from the deal's filings (#586)", sym, "/".join(sorted(r)),
+                        " (register unreadable)" if register is None else "")
     line = result.status() + f" paged={paged}"
+    if needed:
+        line += " register_needed=" + ",".join(needed)
     if result.unknown:   # capped: an outage would otherwise paste the whole universe into the run note
         more = len(result.unknown) - NOTE_MAX_SYMBOLS
         line += " unknown=" + ",".join(result.unknown[:NOTE_MAX_SYMBOLS]) + (f",+{more}" if more > 0 else "")
@@ -395,7 +422,8 @@ def run_nightly(conn, config: dict, *, run_id: int | None, cache, client, as_of:
         filings = None
     asset_of = getattr(client, "get_asset", None) if client is not None else None
     result = check_names(order_names(roles), filings, as_of, asset_of=asset_of, monotonic=monotonic)
-    return dispose(conn, result, roles, as_of=as_of, run_id=run_id, notify_send=notify_send)
+    return dispose(conn, result, roles, as_of=as_of, run_id=run_id, notify_send=notify_send,
+                   register=_register_symbols())
 
 
 # ── read-only smoke entry point (DEV: confirm form codes against a live CIK) ─────────────────────────────────────

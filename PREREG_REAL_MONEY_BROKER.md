@@ -147,3 +147,11 @@ the venue-checked expiry path (#481 compares broker and journal before expiry). 
 closed while the contract is still held at the broker. Also owed before T4: confirm the broker's auto-exercise policy
 for long options (thresholds; whether a do-not-exercise instruction exists) from its documentation. Lands at boundary
 B, **Mon 2026-12-07** (it changes when a real-book close is booked).
+
+> **§3c note (dated 2026-12-25, operator word "Sure", settlement option A on #586;
+> `records/2026-12-25_corporate_action_settlement.md`): a real position on a name delisted through an acquisition is
+> flagged, never booked by the journal alone.** When a real position's symbol has a corporate-action register entry
+> whose delisting date has closed, the monitor leaves the row OPEN, neither marks nor exits it (the old contract no
+> longer trades), counts it `corporate_action_flagged`, logs a WARNING and pages once per ET day. Booking it is the
+> operator's, by hand, once the venue shows it. Automatic booking on a venue read is deferred: after a mixed deal the
+> contract is adjusted to a new root, so a 0 read of the original symbol is not proof of settlement. No order is sent.

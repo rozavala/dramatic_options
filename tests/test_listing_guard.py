@@ -156,8 +156,13 @@ def test_null_book_only_hit_is_logged_not_paged(tmp_path, convexity_db, caplog):
     with caplog.at_level(logging.INFO, logger="listing_guard"):
         line = _run(convexity_db, _filings(tmp_path, {"ATKR": [ATKR_25NSE]}), _at(2026, 10, 20), pager)
     assert pager.calls == []
-    assert "delisting=1" in line and "paged=0" in line and " hits=" not in line   # not on the run note either
+    # #586: a null-only hit is now on the run note (the stale-mark WARNING names the row's reason from it), and a held
+    # delisted name with no corporate-action register entry is a WARNING named there; still never paged.
+    assert "delisting=1" in line and "paged=0" in line and " hits=ATKR(null) delisting:25-NSE@2026-10-19" in line
+    assert "register_needed=ATKR" in line
     assert any("ATKR [null]" in r.getMessage() for r in caplog.records)
+    assert any(r.levelno == logging.WARNING and "NO corporate-action register entry" in r.getMessage()
+               for r in caplog.records)
 
 
 def test_universe_hit_is_noted_on_the_run_and_nothing_is_edited(tmp_path, convexity_db):

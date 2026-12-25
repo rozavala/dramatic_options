@@ -480,6 +480,16 @@ not an edge claim (the §1 walls hold). `config.json:convexity_exits.profit_take
 >   batch); this note does not freeze it. A rule is drafted only if that cell's pre-stated trigger fires. It would be a
 >   structure amendment that lands on a first-Monday boundary.
 
+> **Corporate-action note (dated 2026-12-25, operator word "Sure", settlement option A on #586;
+> `records/2026-12-25_corporate_action_settlement.md`).** A position on a name delisted through an acquisition is
+> settled on the delisting date at intrinsic against the deal consideration (the cash price; for mixed consideration
+> plus the acquirer's shares at the acquirer's close on that date), from a dated register (`corporate_actions.json`),
+> exit reason `corporate_action_settlement`. **The brain-off shadow book** (and 3A/3B) books it in-DB, like expiry, from
+> the Mon 2027-01-04 boundary (`model_mix.null_exits` + `corporate_action_settlement_v1`). **The real book** applies the
+> same rule conservatively: such a position is flagged and paged and stays open until booked by hand, because the
+> journal never claims a close the venue has not made (PREREG_REAL_MONEY_BROKER §3c note 2026-12-25). The profit-take,
+> time-stop and expiry rules and every frozen number are unchanged.
+
 ## 7. Forward measurement — calibration, not a pass-gate
 
 Per bet, logged: theme, inflection thesis, IV-gate verdict + metrics, structure, size,
