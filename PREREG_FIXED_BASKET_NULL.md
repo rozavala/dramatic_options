@@ -341,8 +341,8 @@ are otherwise unchanged. Lands with #477 at boundary B, **Mon 2026-12-07**, unde
 
 ## Conformance note (2026-12-25, operator word "Sure", settlement option A on #586): positions on names delisted through an acquisition settle at the deal consideration
 
-A null-book position (shadow, 3A, 3B) on a name delisted through an acquisition used to stay open for ever, unmarked
-(ATKR since 2026-10-19, IRDM since 2026-12-17). **Now** it settles on the delisting date at intrinsic against the deal
+A null-book position (shadow, 3A, 3B) on a name delisted through an acquisition used to stay open and unmarked
+(ATKR since 2026-10-19, IRDM since 2026-12-17) until its own expiry, where the expiry path would close it as `expiry`. **Now** it settles on the delisting date at intrinsic against the deal
 consideration in the corporate-action register (`corporate_actions.json`, dated, operator-reviewed; data, never
 inferred): the cash price, plus for mixed consideration the acquirer's shares valued at the acquirer's close on the
 delisting date. Calls `max(0, c − K)`, puts `max(0, K − c)`, debit verticals long minus short, floored at 0. `closed_at`

@@ -28,15 +28,25 @@ the #586 PR). A settlement is not a mark: nothing here writes the mark-history t
 or cap reads anything it computes.
 
 **Fail-closed per position.** A missing register entry, a delisting date whose close has not happened yet, an
-expiry before the delisting date (the normal expiry path owns it) or an acquirer price that cannot be read leaves
-the row OPEN and counted; never a partial or guessed booking. An unreadable register raises
-``CorporateActionRegisterError``; the orchestrator then runs the cycle with no settlement (every row stays open).
+expiry before the delisting date (the normal expiry path owns it), a row opened after the delisting close, a
+half-described vertical or an acquirer price that cannot be read leaves the row OPEN and counted; never a partial or
+guessed booking. A row the guarded UPDATE no longer finds open (an overlapping run closed it) is ``gone``: the pass
+moves on and writes nothing else to it.
+
+**An unreadable register** (absent, unparseable, or any entry failing validation: unknown key, non-finite / boolean /
+negative cash, nothing paid, a ratio without an acquirer or the reverse, the acquirer being the symbol itself, a
+delisting date that is not an NYSE session, a duplicate symbol) raises ``CorporateActionRegisterError``. The
+orchestrator then builds a ``Settler`` with an empty register and ``register_error`` set: no row settles, and the null
+passes also HOLD every expiry close that cycle (``holds_expiry``; rows stay open, one WARNING per pass naming the
+error), so a typo in the register can never turn a settlement into an ``expiry`` with another date. The real book's
+expiry is exactly as on main (its pass reads only ``due``, which an empty register never satisfies).
 """
 
 from __future__ import annotations
 
 import json
 import logging
+import math
 from collections.abc import Callable
 from dataclasses import dataclass, field
 from datetime import UTC, date, datetime, time, timedelta
@@ -56,7 +66,8 @@ CONTRACT_MULTIPLIER = 100.0
 
 
 class CorporateActionRegisterError(RuntimeError):
-    """``corporate_actions.json`` is absent or malformed. The caller settles nothing (every row stays open)."""
+    """``corporate_actions.json`` is absent or malformed. The orchestrator settles nothing that cycle and the null
+    passes hold their expiry closes (``holds_expiry``); the real book runs as on main."""
 
 
 @dataclass(frozen=True)
@@ -75,27 +86,47 @@ class Deal:
         return f"{self.symbol} delisted {self.delisting_date} at ${self.cash:.2f}{stock}"
 
 
+_ENTRY_KEYS = frozenset({"symbol", "delisting_date", "cash_per_share", "acquirer", "acquirer_shares_per_share",
+                         "source", "record", "entered"})
+_TOP_KEYS = frozenset({"_comment", "deals"})
+
+
+def _number(sym: str, name: str, value: Any) -> float:
+    """A finite, non-negative JSON number (a boolean, a string, NaN or ±inf is a defect, never coerced)."""
+    if isinstance(value, bool) or not isinstance(value, int | float) or not math.isfinite(value) or value < 0:
+        raise ValueError(f"{sym}: {name} {value!r} is not a finite non-negative number")
+    return float(value)
+
+
 def _entry(raw: Any) -> Deal:
     if not isinstance(raw, dict):
         raise ValueError(f"entry is not an object: {raw!r}")
     sym = raw.get("symbol")
     if not isinstance(sym, str) or not sym.strip():
         raise ValueError(f"entry without a symbol: {raw!r}")
+    sym = sym.strip().upper()
+    unknown = set(raw) - _ENTRY_KEYS
+    if unknown:
+        raise ValueError(f"{sym}: unknown key(s) {sorted(unknown)}")
     d = date.fromisoformat(str(raw["delisting_date"]))
-    cash = float(raw["cash_per_share"])
+    if not nyse_calendar.is_trading_day(d):
+        raise ValueError(f"{sym}: delisting date {d} is not an NYSE session")
+    cash = _number(sym, "cash_per_share", raw["cash_per_share"])
+    ratio = _number(sym, "acquirer_shares_per_share", raw.get("acquirer_shares_per_share", 0))
     acquirer = raw.get("acquirer")
-    ratio = float(raw.get("acquirer_shares_per_share") or 0.0)
-    if cash < 0 or ratio < 0:
-        raise ValueError(f"{sym}: negative consideration")
-    if (acquirer is None) != (ratio == 0.0):
-        raise ValueError(f"{sym}: an acquirer needs a positive ratio and a ratio needs an acquirer")
     if acquirer is not None and (not isinstance(acquirer, str) or not acquirer.strip()):
         raise ValueError(f"{sym}: acquirer is not a symbol")
+    acquirer = acquirer.strip().upper() if acquirer is not None else None
+    if (acquirer is None) != (ratio == 0.0):
+        raise ValueError(f"{sym}: an acquirer needs a positive ratio and a ratio needs an acquirer")
+    if acquirer == sym:
+        raise ValueError(f"{sym}: the acquirer is the symbol itself")
+    if cash == 0.0 and ratio == 0.0:
+        raise ValueError(f"{sym}: the deal pays nothing")
     source = raw.get("source")
     if not isinstance(source, str) or not source.strip():
         raise ValueError(f"{sym}: no source filing")
-    return Deal(symbol=sym.strip().upper(), delisting_date=d, cash=cash,
-                acquirer=acquirer.strip().upper() if acquirer else None, ratio=ratio, source=source.strip())
+    return Deal(symbol=sym, delisting_date=d, cash=cash, acquirer=acquirer, ratio=ratio, source=source.strip())
 
 
 def load_register(path: str | Path | None = None) -> dict[str, Deal]:
@@ -107,6 +138,8 @@ def load_register(path: str | Path | None = None) -> dict[str, Deal]:
         deals = raw.get("deals") if isinstance(raw, dict) else None
         if not isinstance(deals, list):
             raise ValueError("expected {'deals': [...]}")
+        if set(raw) - _TOP_KEYS:
+            raise ValueError(f"unknown top-level key(s) {sorted(set(raw) - _TOP_KEYS)}")
         out: dict[str, Deal] = {}
         for e in deals:
             deal = _entry(e)
@@ -120,21 +153,27 @@ def load_register(path: str | Path | None = None) -> dict[str, Deal]:
 
 
 def session_close_utc(d: date) -> datetime:
-    """``d``'s session close (ET; the early close on a half day; 16:00 when ``d`` is not a session) in UTC."""
+    """``d``'s session close in UTC: ``nyse_calendar.session_close`` (16:00 ET, 13:00 ET on an early close). A
+    non-session ``d`` (never a register date: ``load_register`` rejects one) falls back to 16:00 ET."""
     t = nyse_calendar.session_close(d) or time(16, 0)
     return datetime.combine(d, t, tzinfo=ET).astimezone(UTC)
 
 
 def bars_close_on(client: Any, *, feed: Any | None = None) -> Callable[[str, date], float]:
     """``close_on(symbol, d)``: ``symbol``'s daily close dated ``d`` (ET) through the existing bars adapter
-    (``AlpacaClient.get_stock_bars``), requested with ``end`` = ``d``'s session close so no later bar is read. Raises
-    ``LookupError`` when that day's bar is absent. Reads only; writes no cache (a narrow window must never replace
-    the shared bars cache)."""
+    (``AlpacaClient.get_stock_bars``), requested with ``end`` = ``d``'s session close so no later bar is read, and
+    UNADJUSTED (``Adjustment.RAW``: the close that printed that day, never one restated by a later split or
+    dividend). Raises ``LookupError`` when that day's bar is absent. Reads only; writes no cache (a narrow window must
+    never replace the shared bars cache)."""
+    from alpaca.data.enums import Adjustment
+
     from data.market import _bar_records
 
     def close_on(symbol: str, d: date) -> float:
         end = session_close_utc(d)
-        kw = {} if feed is None else {"feed": feed}
+        kw: dict[str, Any] = {"adjustment": Adjustment.RAW}
+        if feed is not None:
+            kw["feed"] = feed
         barset = client.get_stock_bars(symbol, start=end - timedelta(days=10), end=end, **kw)
         for r in reversed(_bar_records(barset, symbol)):
             ts = datetime.fromisoformat(r["ts"])
@@ -150,7 +189,9 @@ def bars_close_on(client: Any, *, feed: Any | None = None) -> Callable[[str, dat
 
 def settlement_value(row: Any, consideration: float) -> float:
     """Per-share value of the position's structure against ``consideration`` (a vertical: long − short, which lies
-    in [0, width] by construction). ``row`` is a position row (``structure_kind``, ``strike``, optional ``short_strike``)."""
+    in [0, width] by construction). ``row`` is a position row (``structure_kind``, ``strike``, optional
+    ``short_strike`` + ``short_contract_symbol``). Exactly one of the two short fields raises ``ValueError``: a
+    half-described vertical is never valued as a naked long."""
     kind = str(row["structure_kind"]).upper()
     k = float(row["strike"])
 
@@ -158,7 +199,10 @@ def settlement_value(row: Any, consideration: float) -> float:
         return max(0.0, consideration - strike) if kind == "C" else max(0.0, strike - consideration)
 
     short = _get(row, "short_strike")
-    if short is None or not _get(row, "short_contract_symbol"):
+    short_symbol = _get(row, "short_contract_symbol")
+    if (short is None) != (not short_symbol):
+        raise ValueError(f"half-described vertical: short_strike={short!r} short_contract_symbol={short_symbol!r}")
+    if short is None:
         return intrinsic(k)
     # Long minus short, floored at 0; it cannot exceed the width |short − long| (both legs are the same kind).
     return max(0.0, intrinsic(k) - intrinsic(float(short)))
@@ -169,6 +213,14 @@ def _get(row: Any, key: str) -> Any:
         return row[key]
     except (KeyError, IndexError):
         return None
+
+
+def _parse_ts(value: Any) -> datetime | None:
+    try:
+        dt = datetime.fromisoformat(str(value).replace("Z", "+00:00")) if value else None
+    except ValueError:
+        return None
+    return dt if dt is None or dt.tzinfo else dt.replace(tzinfo=UTC)
 
 
 def _parse_date(value: Any) -> date | None:
@@ -184,11 +236,13 @@ def _parse_date(value: Any) -> date | None:
 @dataclass
 class Settler:
     """One cycle's view of the register at ``now``. ``close_on(symbol, d)`` reads an acquirer's close (None: no
-    reader, so a mixed deal cannot be valued and stays open). The consideration is read once per deal per cycle."""
+    reader, so a mixed deal cannot be valued and stays open). The consideration is read once per deal per cycle.
+    ``register_error``: the register could not be read (the register is then empty; see ``holds_expiry``)."""
 
     register: dict[str, Deal]
     now: datetime
     close_on: Callable[[str, date], float] | None = None
+    register_error: str | None = None
     _values: dict[str, float | Exception] = field(default_factory=dict)
 
     @classmethod
@@ -199,17 +253,30 @@ class Settler:
     def entry(self, symbol: str) -> Deal | None:
         return self.register.get(str(symbol or "").upper())
 
-    def due(self, pos: Any) -> Deal | None:
-        """The deal that settles ``pos`` now, or None: an entry for its symbol whose delisting date's close is at or
-        before ``now`` (a future-dated entry settles nothing), on a position not expired before that date (expiry
-        owns those)."""
+    def check(self, pos: Any) -> tuple[Deal | None, str | None]:
+        """``(deal, None)`` when ``deal`` settles ``pos`` now; ``(None, why)`` when an entry's delisting close has
+        passed but the row can never settle against it (opened after that close, or an unreadable ``opened_at``);
+        else ``(None, None)``: no entry, a delisting close still ahead of ``now`` (a future-dated entry settles
+        nothing), or a position expired before the delisting date (expiry owns those)."""
         deal = self.entry(pos["symbol"])
-        if deal is None or self.now < session_close_utc(deal.delisting_date):
-            return None
+        if deal is None:
+            return None, None
+        close = session_close_utc(deal.delisting_date)
+        if self.now < close:
+            return None, None
         expiry = _parse_date(pos["expiry"])
         if expiry is not None and expiry < deal.delisting_date:
-            return None
-        return deal
+            return None, None
+        opened = _parse_ts(_get(pos, "opened_at"))
+        if opened is None:
+            return None, f"opened_at {_get(pos, 'opened_at')!r} unreadable"
+        if opened > close:
+            return None, f"opened after the delisting close ({opened.isoformat()} > {close.isoformat()})"
+        return deal, None
+
+    def due(self, pos: Any) -> Deal | None:
+        """The deal that settles ``pos`` now, or None (``check``)."""
+        return self.check(pos)[0]
 
     def consideration(self, deal: Deal) -> float:
         """Cash + ratio × the acquirer's close on the delisting date. Raises (LookupError / anything the reader
@@ -222,7 +289,7 @@ class Settler:
                     value = LookupError(f"no bars reader for {deal.acquirer}")
                 else:
                     px = float(self.close_on(deal.acquirer, deal.delisting_date))
-                    if not px > 0:
+                    if not (math.isfinite(px) and px > 0):
                         raise ValueError(f"{deal.acquirer} close {px!r} on {deal.delisting_date} is not a price")
                     value = deal.cash + deal.ratio * px
             except Exception as e:  # noqa: BLE001 — remembered, raised to the caller below
@@ -244,8 +311,10 @@ class Settler:
 
 @dataclass
 class NullSettlement:
-    """What ``settle_null_row`` did with one row: 'settled', 'unsettled' (due, but the value could not be read;
-    left open) or 'none' (not due). ``note`` is the run-note text."""
+    """What ``settle_null_row`` did with one row: 'settled'; 'unsettled' (due, but the value could not be read or the
+    row can never settle against its entry; left open); 'gone' (due, but the guarded UPDATE found the row no longer
+    open: an overlapping run closed it, so the caller must write nothing else to it); 'none' (not due). ``note`` is
+    the run-note text."""
 
     outcome: str
     note: str = ""
@@ -259,17 +328,22 @@ def settle_null_row(conn, pos: Any, *, table: str, settler: Settler | None, book
 
     if settler is None:
         return NullSettlement("none")
-    deal = settler.due(pos)
+    deal, why = settler.check(pos)
+    pid = int(pos["id"])
+    if why is not None:
+        entry = settler.entry(pos["symbol"])
+        log.warning("%s #%d %s %s: register entry (%s) but the row cannot settle against it: %s — left OPEN",
+                    label, pid, pos["symbol"], pos["contract_symbol"], entry.describe() if entry else "?", why)
+        return NullSettlement("unsettled", f"{label} #{pid} {pos['symbol']} UNSETTLED ({why.split(' (')[0]})")
     if deal is None:
         return NullSettlement("none")
-    pid = int(pos["id"])
     try:
         c = settler.consideration(deal)
+        value = settlement_value(pos, c)
     except Exception as e:  # noqa: BLE001 — per position: never a partial or guessed booking
-        log.warning("%s #%d %s %s: corporate action due (%s) but its consideration could not be read — left OPEN, "
+        log.warning("%s #%d %s %s: corporate action due (%s) but it could not be valued — left OPEN, "
                     "retried next cycle: %s", label, pid, pos["symbol"], pos["contract_symbol"], deal.describe(), e)
         return NullSettlement("unsettled", f"{label} #{pid} {pos['symbol']} UNSETTLED ({type(e).__name__})")
-    value = settlement_value(pos, c)
     contracts = int(pos["contracts"])
     entry_pc = float(pos["entry_premium_per_contract"])
     total = float(pos["total_premium"])
@@ -278,10 +352,17 @@ def settle_null_row(conn, pos: Any, *, table: str, settler: Settler | None, book
     closed_at = session_close_utc(deal.delisting_date).isoformat()
     n = state.settle_null_position(conn, table, pid, exit_price=value, realized_pnl=pnl, realized_multiple=mult,
                                    reason=EXIT_REASON, closed_at=closed_at, booked_at=booked_at)
-    if n != 1:
-        return NullSettlement("none")   # no longer open (settled or closed elsewhere): nothing to do
+    if n != 1:   # no longer open (an overlapping run settled or closed it): the caller writes nothing else to it
+        log.info("%s #%d %s: no longer open at settlement — left as it is", label, pid, pos["symbol"])
+        return NullSettlement("gone")
     text = (f"{label} #{pid} {pos['contract_symbol']} ×{contracts} @ {value:.2f} ({pos['structure_kind']} "
             f"{float(pos['strike']):g} vs {settler.consideration_text(deal)}) multiple {mult:.2f} "
             f"closed_at {closed_at} (booked late {booked_at[:16]})")
     log.info("CORPORATE ACTION SETTLED %s — %s; source %s", text, deal.describe(), deal.source)
     return NullSettlement("settled", text)
+
+
+def holds_expiry(settler: Settler | None) -> bool:
+    """True when the register could not be read this cycle: the null passes then close no row at expiry (it might
+    be a register name whose settlement the broken register hides). The real book never asks."""
+    return settler is not None and settler.register_error is not None

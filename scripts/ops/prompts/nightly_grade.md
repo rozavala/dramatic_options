@@ -72,8 +72,8 @@ that differs from the newest banner is a FINDING unless STANDING_STATE records a
    reached_despite_withheld must be empty. Stale fundamentals: only names already known in the banner are expected.
    Foreign-quantity vetoes: any is a finding. Null books: any booking. Corporate actions and stale marks (#586), from
    today's `runs` notes: each `corporate_action:` segment is reported (book, row, value vs the deal consideration,
-   `closed_at` = the delisting date vs the booking run: a late booking of a past event), and an `UNSETTLED` one is a
-   finding; a `stale_marks:` segment (an open row in any book unmarked >= 3 NYSE trading days) or a `register_needed=`
+   `closed_at` = the delisting date vs the booking run: a late booking of a past event), and an `UNSETTLED` one or a
+   `register UNREADABLE` one (null expiries held that cycle) is a finding; a `stale_marks:` segment (an open row in any book unmarked >= 3 NYSE trading days) or a `register_needed=`
    on the listing_guard note is a finding, naming each row and its listing-guard reason; a `Monitor:
    corporate_action_flagged=N` WARNING (a real position on a delisted name, never booked) is a finding. Dual-read: record_ok, wing_mismatch, flips,
    pages; names that gain or lose structure vs the previous run. NVDA opra canary vs 1.0 (compare canary prints only

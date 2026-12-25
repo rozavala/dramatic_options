@@ -81,6 +81,7 @@ class FixedBasketMonitorResult:
     ca_settled: int = 0     # #586: closed at a corporate-action settlement (the deal consideration)
     ca_unsettled: int = 0   # #586: a settlement due whose consideration could not be read (left open)
     ca_notes: list[str] = field(default_factory=list)   # #586: one run-note text per settlement
+    expiry_held: int = 0    # #586: an expiry close held because the corporate-action register could not be read
 
 
 def _origin_of(theme: Theme) -> str:
@@ -455,8 +456,13 @@ def mark_fixed_basket_positions(
             res.ca_unsettled += 1
             res.ca_notes.append(ca.note)
             continue
+        if ca.outcome == "gone":   # an overlapping run closed it: write nothing else to it
+            continue
 
         if expiry is not None and today >= expiry:
+            if corporate_actions.holds_expiry(settler):   # #586: a broken register must not turn a settlement into expiry
+                res.expiry_held += 1
+                continue
             try:
                 up = underlying_price_of(pos["symbol"]) if underlying_price_of else None
             except Exception as e:  # noqa: BLE001 — #440: per-POSITION, like the mark below; never an invented close
@@ -508,6 +514,9 @@ def mark_fixed_basket_positions(
                    total_premium=total_premium, reason=f"time_stop_{time_stop_dte}dte", as_of=as_of_iso)
             res.time_stopped += 1
             res.closed += 1
+    if corporate_actions.holds_expiry(settler):
+        log.warning("%s: corporate-action register unreadable (%s) — %d expiry close(s) HELD this cycle, rows left "
+                    "open (fix corporate_actions.json)", "No-gate(3A/3B)", settler.register_error, res.expiry_held)
     return res
 
 

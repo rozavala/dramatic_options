@@ -751,22 +751,31 @@ def _confirm_open_after_council(conn, run_id: int, clock: Clock, *, demo: bool, 
 
 def _corporate_action_settler(conn, config: dict, *, client, now: datetime, run_id: int | None):
     """#586: this cycle's ``corporate_actions.Settler`` (the register + the acquirer-close reader over the existing bars
-    adapter; no client, e.g. demo, means a mixed deal cannot be valued and stays open). An unreadable register means
-    no settlement this cycle: every row stays open, logged at WARNING and noted on the run. Never raises."""
+    adapter; no client, e.g. demo, means a mixed deal cannot be valued and stays open). An unreadable register gives
+    a Settler with an EMPTY register and ``register_error`` set: nothing settles, the null passes hold their expiry
+    closes this cycle (``corporate_actions.holds_expiry``), the real book runs exactly as on main; logged at WARNING
+    and noted on the run. Never raises."""
     import corporate_actions
 
+    close_on = None
+    if client is not None:
+        try:
+            close_on = corporate_actions.bars_close_on(client, feed=to_equity_feed(config["data_feed"]["equity_bars"]))
+        except Exception as e:  # noqa: BLE001 — no reader: a mixed deal stays open (UNSETTLED), all cash still settles
+            log.warning("corporate-action acquirer-close reader unavailable (%s): mixed deals stay open", e)
     try:
-        close_on = (corporate_actions.bars_close_on(client, feed=to_equity_feed(config["data_feed"]["equity_bars"]))
-                    if client is not None else None)
         return corporate_actions.Settler.from_register(now=now, close_on=close_on)
-    except Exception as e:  # noqa: BLE001 — fail-soft to "settle nothing" (the conservative state), never silent
-        log.warning("corporate-action register unreadable — no settlement this cycle, every row stays open: %s", e)
+    except Exception as e:  # noqa: BLE001 — fail-closed: settle nothing and hold null expiries, never silent
+        err = f"{type(e).__name__}: {e}"
+        log.warning("corporate-action register unreadable — nothing settles and the null books hold every expiry "
+                    "close this cycle (rows stay open); the real book is unaffected: %s", err)
         if run_id is not None:
             try:
-                append_run_note(conn, run_id, f"corporate_action: register UNREADABLE ({type(e).__name__})")
+                append_run_note(conn, run_id, f"corporate_action: register UNREADABLE ({type(e).__name__}); "
+                                              "null expiries held")
             except Exception:  # noqa: BLE001 — the note is best-effort
                 pass
-        return None
+        return corporate_actions.Settler(register={}, now=now, close_on=close_on, register_error=err)
 
 
 def _note_corporate_actions(conn, run_id: int | None, notes: list[str]) -> None:

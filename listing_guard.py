@@ -40,10 +40,14 @@ lags, which is the wrong property for a live check. A same-day filing that EDGAR
 ``acceptanceDateTime`` is stamped by the ``filingDate T20:00Z`` fallback, so a run before 20:00 UTC sees it the next day.
 
 **Telemetry and paging only.** Nothing here closes a position, vetoes an entry, edits the universe or changes a
-slate: removal stays the operator's dated act (PREREG_UNIVERSE_CURATION §3). A HELD name (real or null book) with a
-delisting or venue-inactive hit and no entry in the corporate-action register (``corporate_actions.json``, #586) is a
-WARNING and is named in the run note (``register_needed=``): its positions stay open and unsettled until the operator
-adds a dated entry. The guard never writes the register. It runs after entries are decided,
+slate: removal stays the operator's dated act (PREREG_UNIVERSE_CURATION §3). A HELD name (real or null book) that the
+VENUE reports inactive or not tradable (the ``venue`` class: the stock itself no longer trades) and that has no entry
+in the corporate-action register (``corporate_actions.json``, #586) is a WARNING and is named in the run note
+(``register_needed=``): its positions stay open and unsettled until the operator checks whether an acquisition
+delisted it and, if so, adds a dated entry. A Form 25 or 15 alone (``delisting``) is not enough: it can cover a
+preferred series or a matured note of a name whose common still trades (HL, MRK in December 2026); a pending deal
+alone is not either; nor is anything asked when the register itself cannot be read (the cycle says so on its own).
+The guard never writes the register. It runs after entries are decided,
 inside a wall-clock budget so a slow SEC can never push the L1 unit past its ``TimeoutStartSec``.
 
 Fail-SOFT, never fail-SILENT: a name whose source fails, has no CIK, or is not reached inside the budget is counted
@@ -346,8 +350,9 @@ def dispose(conn, result: GuardResult, roles: dict[str, set[str]], *, as_of: dat
             notify_send: Callable[..., Any], register: set[str] | None = None) -> str:
     """Log, page held names, note universe/sentinel/held hits on the run. Returns the status line.
 
-    ``register``: the corporate-action register's symbols (None: unreadable). A held name with a delisting or venue
-    hit that is not in it is a WARNING and is listed as ``register_needed=`` (#586)."""
+    ``register``: the corporate-action register's symbols (None: unreadable, then nothing is asked). A held name with
+    a ``venue`` hit (inactive / not tradable) that is not in it is a WARNING and is listed as ``register_needed=``
+    (#586)."""
     by_sym: dict[str, list[Hit]] = {}
     for h in result.hits:
         by_sym.setdefault(h.symbol, []).append(h)
@@ -366,13 +371,13 @@ def dispose(conn, result: GuardResult, roles: dict[str, set[str]], *, as_of: dat
                 log.warning("listing guard: page for %s failed: %s", sym, e)
         if r & {"universe", "sentinel", "real", "null"}:   # null (#586): the stale-mark WARNING reads the reason here
             noted.append(f"{sym}({'/'.join(sorted(r & {'universe', 'sentinel', 'real', 'null'}))}) {desc}")
-        if r & {"real", "null"} and any(h.klass in ("delisting", "venue") for h in hits) and (
-                register is None or sym not in register):
+        if (r & {"real", "null"} and register is not None and sym not in register
+                and any(h.klass == "venue" for h in hits)):
             needed.append(sym)
-            log.warning("listing guard: held %s [%s] is delisted or venue-inactive and has NO corporate-action "
-                        "register entry%s — its positions stay open and unsettled; add a dated entry to "
-                        "corporate_actions.json from the deal's filings (#586)", sym, "/".join(sorted(r)),
-                        " (register unreadable)" if register is None else "")
+            log.warning("listing guard: held %s [%s] no longer trades at the venue and has NO corporate-action "
+                        "register entry — its positions stay open and unsettled. If an acquisition delisted it, add a "
+                        "dated entry to corporate_actions.json from the completion 8-K (#586); otherwise find out "
+                        "why the venue reports it inactive", sym, "/".join(sorted(r)))
     line = result.status() + f" paged={paged}"
     if needed:
         line += " register_needed=" + ",".join(needed)

@@ -7,7 +7,8 @@ says nothing about a row that never marks again. Fail-soft is not fail-silent.
 
 ``STALE_TRADING_DAYS = 3``: the L2 marks every 30 minutes through the session, so one session without a single mark
 is already unusual, but a one-day feed lapse (the indicative feed, the mark budget) should not page the record. Three
-sessions is the issue's own "verify" threshold, and it is counted in NYSE trading days (``nyse_calendar``), so a
+sessions is the issue's own "verify" threshold, and it is counted in NYSE trading days
+(``venue_check.trading_days_between`` over ``nyse_calendar.is_trading_day``), so a
 weekend or a holiday never makes a row stale: a row last marked Wed 12-23 is 2 trading days old on Mon 12-28, not 5.
 
 Each cycle (L1 and every L2 tick), after the mark passes: one line ``Stale marks: n=… (real=… shadow=… 3A=… 3B=…)``
@@ -114,7 +115,9 @@ def report(conn, *, now: datetime, run_id: int | None, settler: Any = None,
         guard = (f"listing guard {str(guard_at)[:10]}: {why}" if why
                  else "listing guard: no hit on record")
         entry = settler.entry(r.symbol) if settler is not None else None
-        reg = f"register: {entry.describe()}" if entry is not None else "register: no entry"
+        unreadable = getattr(settler, "register_error", None) is not None
+        reg = (f"register: {entry.describe()}" if entry is not None
+               else "register: UNREADABLE" if unreadable else "register: no entry")
         log.warning("STALE MARK %s — %s; %s", r.describe(), guard, reg)
         parts.append(f"{r.book} #{r.id} {r.symbol} {r.trading_days}td ({why or 'no listing-guard hit'}; "
                      f"{'register' if entry is not None else 'no register entry'})")

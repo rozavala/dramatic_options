@@ -1,8 +1,9 @@
 """#586: positions on names delisted through an acquisition settle at the deal consideration (operator word 2026-12-25,
 settlement option A), and an open row unmarked for 3 NYSE trading days is a WARNING in every book.
 
-On main a null-book row on a delisted name (ATKR since 10-19, IRDM since 12-17) stayed ``open`` forever with a frozen
-mark: nothing settled it, and the only signal was an INFO listing-guard line. Here:
+On main a null-book row on a delisted name (ATKR since 10-19, IRDM since 12-17) stays ``open`` with a frozen mark
+until its own expiry closes it as ``expiry``: nothing settles it at the deal, and the only signal was an INFO
+listing-guard line. Here:
 
 - the null books (shadow, 3A, 3B) settle such a row at intrinsic against the register's consideration (cash, plus the
   acquirer's close on the delisting date), ``closed_at`` = that date's close, ``marked_at`` = the booking time, exit
@@ -19,6 +20,7 @@ import logging
 from datetime import UTC, date, datetime
 
 import pytest
+from alpaca.data.enums import Adjustment
 
 import corporate_actions as ca
 import dashboard_data as dd
@@ -47,6 +49,7 @@ IRDM = ca.Deal(symbol="IRDM", delisting_date=date(2026, 12, 17), cash=27.0, acqu
 CASHCO = ca.Deal(symbol="CASH", delisting_date=date(2026, 10, 19), cash=95.0, acquirer=None, ratio=0.0,
                  source="8-K test")
 NO_QUOTES = StaticQuoteProvider({})
+OPENED = "2026-07-01T00:00:00+00:00"
 
 
 class Closes:
@@ -201,10 +204,11 @@ def test_an_acquirer_price_that_cannot_be_read_books_nothing_and_warns(convexity
     assert "UNSETTLED" in rs.ca_notes[0]
 
 
-def test_a_non_positive_acquirer_close_is_not_a_price(convexity_db):
+@pytest.mark.parametrize("px", [0.0, -1.0, float("inf"), float("nan")])
+def test_a_non_positive_or_non_finite_acquirer_close_is_not_a_price(convexity_db, px):
     pid = _insert_shadow(convexity_db, symbol="IRDM", contract="IRDM270115C00040000", strike=40.0,
                          expiry="2027-01-15")
-    res = _shadow(convexity_db, _settler(IRDM, close_on=Closes(px=0.0)))
+    res = _shadow(convexity_db, _settler(IRDM, close_on=Closes(px=px)))
     assert res.ca_unsettled == 1 and _row(convexity_db, "shadow_positions", pid)["status"] == "open"
 
 
@@ -259,14 +263,14 @@ def test_a_future_dated_register_entry_settles_nothing(convexity_db):
     assert res.ca_settled == 0 and closes.calls == [] and _row(convexity_db, "shadow_positions", pid)["status"] == "open"
     # on the delisting day itself, before its close: still nothing (the close has not happened)
     noon = datetime(2026, 12, 17, 17, 0, tzinfo=UTC)
-    assert _settler(IRDM, now=noon).due({"symbol": "IRDM", "expiry": "2027-01-15"}) is None
+    assert _settler(IRDM, now=noon).due({"symbol": "IRDM", "expiry": "2027-01-15", "opened_at": OPENED}) is None
     assert _settler(IRDM, now=datetime(2026, 12, 17, 21, 0, tzinfo=UTC)).due(
-        {"symbol": "IRDM", "expiry": "2027-01-15"}) == IRDM
+        {"symbol": "IRDM", "expiry": "2027-01-15", "opened_at": OPENED}) == IRDM
 
 
 def test_a_position_that_expired_before_the_delisting_is_left_to_its_expiry_path():
-    assert _settler(IRDM).due({"symbol": "IRDM", "expiry": "2026-12-11"}) is None
-    assert _settler(IRDM).due({"symbol": "IRDM", "expiry": "2026-12-17"}) == IRDM
+    assert _settler(IRDM).due({"symbol": "IRDM", "expiry": "2026-12-11", "opened_at": OPENED}) is None
+    assert _settler(IRDM).due({"symbol": "IRDM", "expiry": "2026-12-17", "opened_at": OPENED}) == IRDM
 
 
 class _Bars:
@@ -292,7 +296,8 @@ def test_bars_reader_takes_the_close_dated_the_delisting_date_and_never_a_later_
     close_on = ca.bars_close_on(client, feed="sip")
     assert close_on("RKLB", date(2026, 12, 17)) == RKLB_1217
     _sym, _start, end, kw = client.requests[0]
-    assert end == datetime(2026, 12, 17, 21, 0, tzinfo=UTC) and kw == {"feed": "sip"}
+    # the close that printed that day (RAW), never a later split/dividend-adjusted restatement (PIT)
+    assert end == datetime(2026, 12, 17, 21, 0, tzinfo=UTC) and kw == {"feed": "sip", "adjustment": Adjustment.RAW}
     # the delisting date's bar missing: a later (or earlier) bar is never substituted
     with pytest.raises(LookupError):
         ca.bars_close_on(_Bars({"2026-12-16": 53.79, "2026-12-18": 59.93}))("RKLB", date(2026, 12, 17))
@@ -419,6 +424,41 @@ def test_the_shipped_register_holds_irdm_and_atkr_as_filed():
     assert "0001666138-26-000041" in a.source and "0000876661-26-000843" in a.source
 
 
+def _deal(**kw):
+    e = {"symbol": "X", "delisting_date": "2026-10-19", "cash_per_share": 10.0, "source": "s"}
+    e.update(kw)
+    return json.dumps({"deals": [{k: v for k, v in e.items() if v is not ...}]})
+
+
+@pytest.mark.parametrize("body", [
+    _deal(extra="x"),                                         # an unknown key (a typo'd field is never ignored)
+    '{"deals": [], "dels": []}',                              # an unknown top-level key
+    _deal(cash_per_share=float("nan")), _deal(cash_per_share=float("inf")),
+    _deal(cash_per_share=0.0),                                # all cash of nothing
+    _deal(cash_per_share=-1.0), _deal(cash_per_share=True), _deal(cash_per_share="95"),
+    _deal(acquirer_shares_per_share=0.4),                     # a ratio without an acquirer
+    _deal(acquirer="RKLB"),                                   # an acquirer without a ratio
+    _deal(acquirer="RKLB", acquirer_shares_per_share=True),
+    _deal(acquirer="RKLB", acquirer_shares_per_share=float("inf")),
+    _deal(acquirer="X", acquirer_shares_per_share=0.4),       # the acquirer is the symbol itself
+    _deal(delisting_date="2026-10-18"),                       # a Sunday
+    _deal(delisting_date="2026-12-25"),                       # a holiday
+    _deal(source=""),
+])
+def test_register_validation_rejects_every_bad_entry(tmp_path, body):
+    p = tmp_path / "corporate_actions.json"
+    p.write_text(body)
+    with pytest.raises(ca.CorporateActionRegisterError):
+        ca.load_register(p)
+
+
+def test_register_validation_accepts_an_all_stock_deal(tmp_path):
+    p = tmp_path / "corporate_actions.json"
+    p.write_text(_deal(cash_per_share=0.0, acquirer="rklb", acquirer_shares_per_share=0.4, record="r",
+                       entered="2026-12-25"))
+    assert ca.load_register(p)["X"] == ca.Deal("X", date(2026, 10, 19), 0.0, "RKLB", 0.4, "s")
+
+
 @pytest.mark.parametrize("body", ["", "[]", '{"deals": [{"symbol": "X"}]}',
                                   '{"deals": [{"symbol": "X", "delisting_date": "2026-01-02", "cash_per_share": 1, '
                                   '"acquirer": "Y", "source": "s"}]}',
@@ -436,7 +476,8 @@ def test_an_unreadable_register_settles_nothing_and_says_so(convexity_db, monkey
     monkeypatch.setattr(ca, "DEFAULT_PATH", ca.DEFAULT_PATH.with_name("missing_corporate_actions.json"))
     run_id = state.record_run(convexity_db, mode="PAPER", equity=1.0, note="paper cycle")
     with caplog.at_level(logging.WARNING):
-        assert orchestrator._corporate_action_settler(convexity_db, {}, client=None, now=NOW, run_id=run_id) is None
+        settler = orchestrator._corporate_action_settler(convexity_db, {}, client=None, now=NOW, run_id=run_id)
+    assert settler.register == {} and "missing_corporate_actions.json" in settler.register_error
     assert "register UNREADABLE" in convexity_db.execute("SELECT note FROM runs WHERE id=?",
                                                          (run_id,)).fetchone()["note"]
 
@@ -457,3 +498,148 @@ def test_the_orchestrator_hands_one_settler_to_every_book(monkeypatch):
     assert orchestrator.run_once(demo=True) == 0
     assert set(seen) == {"real", "shadow", "fixed_basket"}
     assert isinstance(seen["real"], ca.Settler) and seen["real"] is seen["shadow"] is seen["fixed_basket"]
+
+
+# ── #599 review: overlapping runs, an unreadable register, the opened-after rule, a half-vertical ────────────────
+
+AFTER_EXPIRY = FixedClock(datetime(2027, 1, 20, 15, 0, tzinfo=UTC), market_open=True)   # Wed, past 01-15 expiry
+
+
+def _broken():
+    return ca.Settler(register={}, now=AFTER_EXPIRY.now(), close_on=None, register_error="JSONDecodeError: line 3")
+
+
+@pytest.mark.parametrize("book", ["shadow", "fb"])
+def test_a_stale_snapshot_never_closes_a_settled_row_a_second_time(convexity_db, monkeypatch, book):
+    """Two overlapping runs: the second holds a snapshot taken before the first settled the row. Its guarded UPDATE
+    touches nothing, and the pass must not fall through to expiry (whose write is not guarded)."""
+    if book == "shadow":
+        pid = _insert_shadow(convexity_db, symbol="IRDM", contract="IRDM270115C00040000", strike=40.0,
+                             expiry="2027-01-15")
+        table, lister, run = "shadow_positions", "open_shadow_positions", _shadow
+    else:
+        pid = _insert_fb(convexity_db, symbol="IRDM", total_premium=200.0, strike=40.0, expiry="2027-01-15")
+        table, lister, run = "fixed_basket_positions", "open_fixed_basket_positions", _fb
+    snapshot = list(getattr(state, lister)(convexity_db))
+    assert run(convexity_db, _settler(IRDM)).ca_settled == 1
+    before = _row(convexity_db, table, pid)
+    monkeypatch.setattr(state, lister, lambda conn, *a, **kw: snapshot)
+    res = run(convexity_db, _settler(IRDM, now=AFTER_EXPIRY.now()), clock=AFTER_EXPIRY)
+    assert (res.ca_settled, res.closed, res.expired) == (0, 0, 0)
+    assert _row(convexity_db, table, pid) == before                  # still the settlement, not 'expiry'
+
+
+def test_an_unreadable_register_holds_every_null_expiry_and_says_so_once_per_pass(convexity_db, caplog):
+    s = _insert_shadow(convexity_db, symbol="ATKR", contract="ATKR270115C00100000", strike=100.0,
+                       expiry="2027-01-15")
+    other = _insert_shadow(convexity_db, symbol="FCX", contract="FCX270115C00080000", expiry="2027-01-15")
+    f = _insert_fb(convexity_db, symbol="ATKR", total_premium=200.0, strike=100.0, expiry="2027-01-15")
+    with caplog.at_level(logging.WARNING):
+        rs = _shadow(convexity_db, _broken(), clock=AFTER_EXPIRY)
+        rf = _fb(convexity_db, _broken(), clock=AFTER_EXPIRY)
+    assert (rs.expired, rs.closed, rf.expired, rf.closed) == (0, 0, 0, 0)
+    for table, pid in (("shadow_positions", s), ("shadow_positions", other), ("fixed_basket_positions", f)):
+        r = _row(convexity_db, table, pid)
+        assert (r["status"], r["exit_reason"]) == ("open", None)
+    held = [r.getMessage() for r in caplog.records if "register unreadable" in r.getMessage()]
+    assert len(held) == 2 and all("JSONDecodeError: line 3" in m for m in held)
+    # a readable register: the same rows expire as on main
+    assert _shadow(convexity_db, None, clock=AFTER_EXPIRY).expired == 2
+
+
+def test_an_unreadable_register_leaves_the_real_book_exactly_as_main(convexity_db):
+    pid = state.record_convexity_position(
+        convexity_db, run_id=None, opened_at=OPENED, theme="t", symbol="ATKR", direction="bullish",
+        structure_kind="C", contract_symbol="ATKR270115C00100000", expiry="2027-01-15", strike=100.0, dte=200,
+        moneyness=0.3, contracts=1, entry_premium_per_contract=100.0, total_premium=100.0)
+    convexity_db.execute("UPDATE convexity_positions SET status='open' WHERE id=?", (pid,))
+    convexity_db.commit()
+    res = monitor.monitor_positions(conn=convexity_db, clock=AFTER_EXPIRY, quote_provider=NO_QUOTES,
+                                    config=SB_CONFIG, underlying_price_of=lambda s: 90.0, settler=_broken())
+    r = _row(convexity_db, "convexity_positions", pid)
+    assert res.ca_flagged == 0 and (r["status"], r["exit_reason"]) == ("closed", "expiry")
+
+
+def test_a_row_opened_after_the_delisting_never_settles(convexity_db, caplog):
+    pid = state.record_shadow_position(
+        convexity_db, run_id=None, origin="hand_seed", opened_at="2026-12-18T15:00:00+00:00", theme="t",
+        symbol="IRDM", direction="bullish", structure_kind="C", contract_symbol="IRDM270115C00040000",
+        expiry="2027-01-15", strike=40.0, dte=30, moneyness=0.3, contracts=1, entry_premium_per_contract=100.0,
+        total_premium=100.0, entry_spot=40.0)
+    with caplog.at_level(logging.WARNING):
+        res = _shadow(convexity_db, _settler(IRDM))
+    assert (res.ca_settled, res.ca_unsettled) == (0, 1)
+    assert _row(convexity_db, "shadow_positions", pid)["status"] == "open"
+    assert any("opened after" in r.getMessage() for r in caplog.records if r.levelno == logging.WARNING)
+    # at or before the delisting close it is due; an unreadable opened_at is never due
+    s = _settler(IRDM)
+    assert s.due({"symbol": "IRDM", "expiry": "2027-01-15", "opened_at": "2026-12-17T21:00:00+00:00"}) == IRDM
+    assert s.due({"symbol": "IRDM", "expiry": "2027-01-15", "opened_at": "2026-12-17T21:00:01+00:00"}) is None
+    assert s.due({"symbol": "IRDM", "expiry": "2027-01-15", "opened_at": None}) is None
+
+
+@pytest.mark.parametrize("short_strike,short_symbol", [(45.0, None), (None, "IRDM270115C00045000")])
+def test_a_half_described_vertical_is_never_valued_as_a_naked_long(convexity_db, caplog, short_strike, short_symbol):
+    row = {"structure_kind": "C", "strike": 40.0, "short_strike": short_strike, "short_contract_symbol": short_symbol}
+    with pytest.raises(ValueError):
+        ca.settlement_value(row, IRDM_VALUE)
+    pid = state.record_shadow_position(
+        convexity_db, run_id=None, origin="hand_seed", opened_at=OPENED, theme="t", symbol="IRDM",
+        direction="bullish", structure_kind="C", contract_symbol="IRDM270115C00040000", expiry="2027-01-15",
+        strike=40.0, dte=200, moneyness=0.3, contracts=1, entry_premium_per_contract=100.0, total_premium=100.0,
+        entry_spot=40.0)
+    convexity_db.execute("UPDATE shadow_positions SET short_strike=?, short_contract_symbol=? WHERE id=?",
+                         (short_strike, short_symbol, pid))   # a half-written row (the writer itself never makes one)
+    convexity_db.commit()
+    with caplog.at_level(logging.WARNING):
+        res = _shadow(convexity_db, _settler(IRDM))
+    assert (res.ca_settled, res.ca_unsettled) == (0, 1)
+    assert _row(convexity_db, "shadow_positions", pid)["status"] == "open"
+
+
+def test_an_unsettled_row_past_its_expiry_stays_open(convexity_db):
+    pid = _insert_shadow(convexity_db, symbol="IRDM", contract="IRDM270115C00040000", strike=40.0,
+                         expiry="2027-01-15")
+    res = _shadow(convexity_db, _settler(IRDM, now=AFTER_EXPIRY.now(), close_on=Closes(exc=LookupError("x"))),
+                  clock=AFTER_EXPIRY)
+    r = _row(convexity_db, "shadow_positions", pid)
+    assert (res.ca_unsettled, res.expired, r["status"], r["exit_reason"]) == (1, 0, "open", None)
+
+
+def test_the_orchestrator_wires_a_raw_bars_reader_for_a_live_client(convexity_db):
+    client = _Bars({"2026-12-16": 53.79, "2026-12-17": RKLB_1217})
+    settler = orchestrator._corporate_action_settler(convexity_db, {"data_feed": {"equity_bars": "sip"}},
+                                                     client=client, now=NOW, run_id=None)
+    assert settler.register_error is None and settler.close_on("RKLB", date(2026, 12, 17)) == RKLB_1217
+    assert client.requests[0][3]["adjustment"] == Adjustment.RAW
+
+
+def test_the_corporate_action_run_note_is_written_and_only_when_there_is_one(convexity_db):
+    run_id = state.record_run(convexity_db, mode="PAPER", equity=1.0, note="paper cycle")
+    orchestrator._note_corporate_actions(convexity_db, run_id, [])
+    assert "corporate_action" not in convexity_db.execute("SELECT note FROM runs WHERE id=?", (run_id,)).fetchone()[0]
+    orchestrator._note_corporate_actions(convexity_db, run_id, ["shadow #1 X", "3A/3B #2 Y"])
+    assert "corporate_action: shadow #1 X; 3A/3B #2 Y" in convexity_db.execute(
+        "SELECT note FROM runs WHERE id=?", (run_id,)).fetchone()[0]
+
+
+def test_the_orchestrator_reports_stale_marks_every_cycle(monkeypatch):
+    calls = []
+    real = stale_marks.report
+    monkeypatch.setattr(stale_marks, "report", lambda *a, **kw: calls.append(kw) or real(*a, **kw))
+    assert orchestrator.run_once(demo=True) == 0
+    assert len(calls) == 1 and isinstance(calls[0]["settler"], ca.Settler)
+
+
+def test_stale_rows_skip_closed_rows(convexity_db):
+    pid = _insert_shadow(convexity_db, symbol="FCX")
+    _mark_at(convexity_db, "shadow_positions", pid, "2026-10-01T20:00:00+00:00")
+    assert len(stale_marks.stale_rows(convexity_db, date(2027, 1, 4))) == 1
+    convexity_db.execute("UPDATE shadow_positions SET status='closed' WHERE id=?", (pid,))
+    convexity_db.commit()
+    assert stale_marks.stale_rows(convexity_db, date(2027, 1, 4)) == []
+
+
+def test_session_close_honours_the_early_close():
+    assert ca.session_close_utc(date(2026, 11, 27)) == datetime(2026, 11, 27, 18, 0, tzinfo=UTC)   # 13:00 EST
+    assert ca.session_close_utc(date(2026, 10, 19)) == datetime(2026, 10, 19, 20, 0, tzinfo=UTC)   # 16:00 EDT
