@@ -54,7 +54,7 @@ from pathlib import Path
 from typing import Any
 
 import nyse_calendar
-from clock import ET
+from clock import ET, et_date
 
 log = logging.getLogger("corporate_actions")
 
@@ -109,6 +109,9 @@ def _entry(raw: Any) -> Deal:
     if unknown:
         raise ValueError(f"{sym}: unknown key(s) {sorted(unknown)}")
     d = date.fromisoformat(str(raw["delisting_date"]))
+    if not nyse_calendar.covers(d):   # outside the table only the weekend rule applies: a holiday would pass
+        raise ValueError(f"{sym}: delisting date {d} is outside the NYSE calendar's covered years "
+                         f"{nyse_calendar.COVERED_YEARS} (extend nyse_calendar first)")
     if not nyse_calendar.is_trading_day(d):
         raise ValueError(f"{sym}: delisting date {d} is not an NYSE session")
     cash = _number(sym, "cash_per_share", raw["cash_per_share"])
@@ -243,6 +246,9 @@ class Settler:
     now: datetime
     close_on: Callable[[str, date], float] | None = None
     register_error: str | None = None
+    # False when an earlier run this ET day already warned that the register is unreadable (the orchestrator reads
+    # its run notes): the passes then log the held expiries at INFO; the count and the run note stay every cycle.
+    warn_register: bool = True
     _values: dict[str, float | Exception] = field(default_factory=dict)
 
     @classmethod
@@ -332,9 +338,13 @@ def settle_null_row(conn, pos: Any, *, table: str, settler: Settler | None, book
     pid = int(pos["id"])
     if why is not None:
         entry = settler.entry(pos["symbol"])
-        log.warning("%s #%d %s %s: register entry (%s) but the row cannot settle against it: %s — left OPEN",
-                    label, pid, pos["symbol"], pos["contract_symbol"], entry.describe() if entry else "?", why)
-        return NullSettlement("unsettled", f"{label} #{pid} {pos['symbol']} UNSETTLED ({why.split(' (')[0]})")
+        note = f"{label} #{pid} {pos['symbol']} UNSETTLED ({why.split(' (')[0]}; {et_date(settler.now)})"
+        # once per ET day per row at WARNING (the debounce is the run note, which the caller writes every cycle)
+        level = logging.INFO if noted(conn, note) else logging.WARNING
+        log.log(level, "%s #%d %s %s: register entry (%s) but the row cannot settle against it: %s — left OPEN, "
+                "never marked or expired; resolve it by hand", label, pid, pos["symbol"], pos["contract_symbol"],
+                entry.describe() if entry else "?", why)
+        return NullSettlement("unsettled", note)
     if deal is None:
         return NullSettlement("none")
     try:
@@ -360,6 +370,15 @@ def settle_null_row(conn, pos: Any, *, table: str, settler: Settler | None, book
             f"closed_at {closed_at} (booked late {booked_at[:16]})")
     log.info("CORPORATE ACTION SETTLED %s — %s; source %s", text, deal.describe(), deal.source)
     return NullSettlement("settled", text)
+
+
+def noted(conn, text: str) -> bool:
+    """True when any run note already holds ``text`` (the once-per-ET-day debounce: ``text`` carries the ET date, as
+    the orchestrator's read-failure pages do). A failed read counts as not noted: a duplicate WARNING beats none."""
+    try:
+        return conn.execute("SELECT 1 FROM runs WHERE instr(note, ?) > 0 LIMIT 1", (text,)).fetchone() is not None
+    except Exception:  # noqa: BLE001
+        return False
 
 
 def holds_expiry(settler: Settler | None) -> bool:

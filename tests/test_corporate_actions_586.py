@@ -431,6 +431,7 @@ def _deal(**kw):
 
 
 @pytest.mark.parametrize("body", [
+    _deal(delisting_date="2028-01-03"),                       # a Monday, but past the calendar's 2026–2027 table
     _deal(extra="x"),                                         # an unknown key (a typo'd field is never ignored)
     '{"deals": [], "dels": []}',                              # an unknown top-level key
     _deal(cash_per_share=float("nan")), _deal(cash_per_share=float("inf")),
@@ -543,8 +544,13 @@ def test_an_unreadable_register_holds_every_null_expiry_and_says_so_once_per_pas
         assert (r["status"], r["exit_reason"]) == ("open", None)
     held = [r.getMessage() for r in caplog.records if "register unreadable" in r.getMessage()]
     assert len(held) == 2 and all("JSONDecodeError: line 3" in m for m in held)
-    # a readable register: the same rows expire as on main
-    assert _shadow(convexity_db, None, clock=AFTER_EXPIRY).expired == 2
+    # a healthy register (production always passes a Settler): the held expiries go through, as on main; they book
+    # as `expiry` at the release time, valued against the latest close then
+    healthy = ca.Settler(register={}, now=AFTER_EXPIRY.now())
+    assert _shadow(convexity_db, healthy, clock=AFTER_EXPIRY).expired == 2
+    assert _fb(convexity_db, healthy, clock=AFTER_EXPIRY).expired == 1
+    r = _row(convexity_db, "shadow_positions", s)
+    assert (r["status"], r["exit_reason"], r["closed_at"]) == ("closed", "expiry", AFTER_EXPIRY.now().isoformat())
 
 
 def test_an_unreadable_register_leaves_the_real_book_exactly_as_main(convexity_db):
@@ -643,3 +649,91 @@ def test_stale_rows_skip_closed_rows(convexity_db):
 def test_session_close_honours_the_early_close():
     assert ca.session_close_utc(date(2026, 11, 27)) == datetime(2026, 11, 27, 18, 0, tzinfo=UTC)   # 13:00 EST
     assert ca.session_close_utc(date(2026, 10, 19)) == datetime(2026, 10, 19, 20, 0, tzinfo=UTC)   # 16:00 EDT
+
+
+# ── #599 delta review ────────────────────────────────────────────────────────────────────────────────────────────
+
+def test_an_unsettled_fixed_basket_row_past_its_expiry_stays_open(convexity_db):
+    pid = _insert_fb(convexity_db, symbol="IRDM", total_premium=200.0, strike=40.0, expiry="2027-01-15")
+    res = _fb(convexity_db, _settler(IRDM, now=AFTER_EXPIRY.now(), close_on=Closes(exc=LookupError("x"))),
+              clock=AFTER_EXPIRY)
+    r = _row(convexity_db, "fixed_basket_positions", pid)
+    assert (res.ca_unsettled, res.expired, r["status"], r["exit_reason"]) == (1, 0, "open", None)
+
+
+def test_a_reader_that_cannot_be_built_leaves_the_register_readable(convexity_db, caplog):
+    with caplog.at_level(logging.WARNING):
+        settler = orchestrator._corporate_action_settler(convexity_db, {"data_feed": {"equity_bars": "bogus"}},
+                                                         client=_Bars({}), now=NOW, run_id=None)
+    assert settler.register_error is None and settler.close_on is None and set(settler.register) == {"IRDM", "ATKR"}
+    assert any("reader unavailable" in r.getMessage() for r in caplog.records if r.levelno == logging.WARNING)
+    assert not ca.holds_expiry(settler)
+
+
+def test_a_stale_row_under_an_unreadable_register_says_unreadable(convexity_db, caplog):
+    pid = _insert_shadow(convexity_db, symbol="ATKR", contract="ATKR270115C00100000")
+    _mark_at(convexity_db, "shadow_positions", pid, "2026-10-19T14:00:02+00:00")
+    tick = state.record_run(convexity_db, mode="PAPER", equity=1.0, note="paper cycle")
+    broken = ca.Settler(register={}, now=NOW, register_error="JSONDecodeError: x")
+    with caplog.at_level(logging.WARNING, logger="stale_marks"):
+        stale_marks.report(convexity_db, now=NOW, run_id=tick, settler=broken)
+    assert any("register: UNREADABLE" in r.getMessage() for r in caplog.records)
+    note = convexity_db.execute("SELECT note FROM runs WHERE id=?", (tick,)).fetchone()["note"]
+    assert "register UNREADABLE" in note and "no register entry" not in note
+
+
+def test_a_real_row_opened_after_the_delisting_is_flagged_and_warned_never_booked(convexity_db, monkeypatch, caplog):
+    sent = []
+    import notify
+
+    monkeypatch.setattr(notify, "send", lambda title, msg, **kw: sent.append((title, msg)) or True)
+    pid = state.record_convexity_position(
+        convexity_db, run_id=None, opened_at="2026-12-18T15:00:00+00:00", theme="t", symbol="IRDM",
+        direction="bullish", structure_kind="C", contract_symbol="IRDM270115C00040000", expiry="2027-01-15",
+        strike=40.0, dte=30, moneyness=0.3, contracts=1, entry_premium_per_contract=100.0, total_premium=100.0)
+    with caplog.at_level(logging.WARNING):
+        res = monitor.monitor_positions(conn=convexity_db, clock=CLOCK, quote_provider=NO_QUOTES, config=SB_CONFIG,
+                                        underlying_price_of=lambda s: None, settler=_settler(IRDM))
+    r = _row(convexity_db, "convexity_positions", pid)
+    assert res.ca_flagged == 1 and (r["status"], r["exit_reason"]) == ("open", None)
+    msg = next(m.getMessage() for m in caplog.records if m.levelno == logging.WARNING and "CORPORATE ACTION" in
+               m.getMessage())
+    assert "IRDM delisted 2026-12-17" in msg and "opened after the delisting close" in msg
+    assert [t for t, _ in sent] == [monitor.CORPORATE_ACTION_PAGE]
+
+
+def _warned(caplog, text):
+    return sum(text in r.getMessage() for r in caplog.records if r.levelno == logging.WARNING)
+
+
+def test_the_opened_after_warning_is_once_per_et_day_the_note_and_count_every_cycle(convexity_db, caplog):
+    state.record_shadow_position(
+        convexity_db, run_id=None, origin="hand_seed", opened_at="2026-12-18T15:00:00+00:00", theme="t",
+        symbol="IRDM", direction="bullish", structure_kind="C", contract_symbol="IRDM270115C00040000",
+        expiry="2027-01-15", strike=40.0, dte=30, moneyness=0.3, contracts=1, entry_premium_per_contract=100.0,
+        total_premium=100.0, entry_spot=40.0)
+    counts, notes = [], []
+    with caplog.at_level(logging.INFO):
+        for now in (NOW, NOW.replace(hour=15, minute=30), NOW.replace(day=5)):   # two ticks 01-04, one 01-05
+            run_id = state.record_run(convexity_db, mode="PAPER", equity=1.0, note="paper cycle")
+            res = _shadow(convexity_db, _settler(IRDM, now=now), clock=FixedClock(now, market_open=True))
+            orchestrator._note_corporate_actions(convexity_db, run_id, res.ca_notes)
+            counts.append(res.ca_unsettled)
+            notes.append(convexity_db.execute("SELECT note FROM runs WHERE id=?", (run_id,)).fetchone()["note"])
+    assert counts == [1, 1, 1] and all("UNSETTLED (opened after the delisting close" in n for n in notes)
+    assert _warned(caplog, "cannot settle against it") == 2                        # 01-04 once, 01-05 once
+
+
+def test_the_unreadable_register_warning_is_once_per_et_day_the_note_every_cycle(convexity_db, monkeypatch, caplog):
+    monkeypatch.setattr(ca, "DEFAULT_PATH", ca.DEFAULT_PATH.with_name("missing_corporate_actions.json"))
+    _insert_shadow(convexity_db, symbol="FCX", contract="FCX270115C00080000", expiry="2027-01-15")
+    later = AFTER_EXPIRY.now()
+    with caplog.at_level(logging.INFO):
+        for now in (later, later.replace(hour=15, minute=30), later.replace(day=21)):
+            run_id = state.record_run(convexity_db, mode="PAPER", equity=1.0, note="paper cycle")
+            settler = orchestrator._corporate_action_settler(convexity_db, {}, client=None, now=now, run_id=run_id)
+            assert _shadow(convexity_db, settler, clock=FixedClock(now, market_open=True)).expiry_held == 1
+            assert "register UNREADABLE" in convexity_db.execute("SELECT note FROM runs WHERE id=?",
+                                                                 (run_id,)).fetchone()["note"]
+    assert _warned(caplog, "nothing settles and the null books hold") == 2   # the orchestrator: 01-20, 01-21 once
+    assert _warned(caplog, "expiry close(s) HELD") == 2                   # the pass: likewise

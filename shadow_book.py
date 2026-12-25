@@ -438,9 +438,10 @@ def mark_shadow_positions(
                    total_premium=total_premium, reason=f"time_stop_{time_stop_dte}dte", as_of=as_of_iso)
             res.time_stopped += 1
             res.closed += 1
-    if corporate_actions.holds_expiry(settler):
-        log.warning("%s: corporate-action register unreadable (%s) — %d expiry close(s) HELD this cycle, rows left "
-                    "open (fix corporate_actions.json)", "Shadow(null)", settler.register_error, res.expiry_held)
+    if corporate_actions.holds_expiry(settler):   # WARNING once per ET day (settler.warn_register), else INFO
+        log.log(logging.WARNING if settler.warn_register else logging.INFO,
+                "%s: corporate-action register unreadable (%s) — %d expiry close(s) HELD this cycle, rows left "
+                "open (fix corporate_actions.json)", "Shadow(null)", settler.register_error, res.expiry_held)
     return res
 
 

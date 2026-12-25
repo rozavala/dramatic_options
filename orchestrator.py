@@ -44,7 +44,7 @@ import shadow_book
 import shares_basket
 import state
 from broker import AlpacaLiveBroker, AlpacaPaperBroker, PaperBroker
-from clock import Clock, FixedClock, LiveClock
+from clock import Clock, FixedClock, LiveClock, et_date
 from config_loader import (
     ConfigError,
     data_feed_stamp,
@@ -767,15 +767,18 @@ def _corporate_action_settler(conn, config: dict, *, client, now: datetime, run_
         return corporate_actions.Settler.from_register(now=now, close_on=close_on)
     except Exception as e:  # noqa: BLE001 — fail-closed: settle nothing and hold null expiries, never silent
         err = f"{type(e).__name__}: {e}"
-        log.warning("corporate-action register unreadable — nothing settles and the null books hold every expiry "
-                    "close this cycle (rows stay open); the real book is unaffected: %s", err)
+        held = f"null expiries held {et_date(now)}"
+        warn = not corporate_actions.noted(conn, held)   # once per ET day at WARNING; the note every cycle
+        log.log(logging.WARNING if warn else logging.INFO,
+                "corporate-action register unreadable — nothing settles and the null books hold every expiry "
+                "close this cycle (rows stay open); the real book is unaffected: %s", err)
         if run_id is not None:
             try:
-                append_run_note(conn, run_id, f"corporate_action: register UNREADABLE ({type(e).__name__}); "
-                                              "null expiries held")
+                append_run_note(conn, run_id, f"corporate_action: register UNREADABLE ({type(e).__name__}); {held}")
             except Exception:  # noqa: BLE001 — the note is best-effort
                 pass
-        return corporate_actions.Settler(register={}, now=now, close_on=close_on, register_error=err)
+        return corporate_actions.Settler(register={}, now=now, close_on=close_on, register_error=err,
+                                         warn_register=warn)
 
 
 def _note_corporate_actions(conn, run_id: int | None, notes: list[str]) -> None:

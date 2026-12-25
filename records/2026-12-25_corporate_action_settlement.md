@@ -45,11 +45,27 @@ cycle, also past the row's own expiry (the expiry path never takes a row whose s
 
 **An unreadable register** (absent, unparseable, or any entry failing validation at load: an unknown key, a
 non-finite, boolean, string or negative amount, a deal that pays nothing, a ratio without an acquirer or the reverse,
-the acquirer being the symbol itself, a delisting date that is not an NYSE session, a duplicate symbol) → nothing
+the acquirer being the symbol itself, a delisting date that is not an NYSE session or lies outside the calendar's
+covered years (2026–2027; outside them only the weekend rule applies, so a 2028 holiday would pass), a duplicate
+symbol) → nothing
 settles that cycle, AND the null passes hold every expiry close that cycle: their rows stay open, with one WARNING per
-pass naming the load error and a `corporate_action: register UNREADABLE (...); null expiries held` run note. So a typo
-in the register can never turn a settlement into an `expiry` with another date. The real book's expiry is exactly as
-on main under an unreadable register (it flags nothing, since the register reads as empty).
+pass naming the load error (at WARNING once per ET day, then INFO; the run note and the count every cycle) and a
+`corporate_action: register UNREADABLE (...); null expiries held <ET date>` run note. So a register that FAILS TO LOAD
+can never turn a settlement into an `expiry`. That guarantee is about load failures only: an entry that loads but is
+wrong is not caught. A delisting date typed too late (2027-12-17 for 2026-12-17, say) is a valid session, so the
+row is not due until then and its own expiry (2027-01-15) closes it as `expiry` first; the operator's review of the
+dated register PR is the control there. The real book's expiry is exactly as on main under an unreadable register (it
+flags nothing, since the register reads as empty).
+
+**Held expiries, once the register is readable again,** go through the normal expiry path at the next pass: they book
+as `expiry` with `closed_at` = the release time (that pass), valued at intrinsic against the underlying's latest
+close at that time, not the expiry date's. A long outage therefore moves those rows' dates and values; the
+`register UNREADABLE` run notes date the outage.
+
+**A row opened after the delisting close** (or with an unreadable `opened_at`) is never settled, never marked (its
+contract no longer quotes) and never expires (the settlement check comes before expiry and keeps it open): it stays
+open, counted `corporate_action_unsettled` and noted on the run every cycle, with its WARNING once per ET day, until
+it is resolved by hand. A real row in that state is flagged and paged like any other real row on a register name.
 
 **Idempotent, also under overlapping runs.** The booking UPDATE is guarded by `status = 'open'`, so a re-run never
 double-books and a closed or `voided` row is never touched. A pass holding a snapshot taken before another run settled
@@ -69,7 +85,10 @@ does not count: HL and MRK are held in the null books with a 25-NSE on file (a p
 still trade, so a delisting-class hit would ask for an entry every night for a name that has no deal. A pending deal
 alone does not count either, and nothing is asked while the register cannot be read. Checked read-only on the live
 journal: the 2026-12-22, 12-23 and 12-24 L1 guard lines carry `venue:status=inactive tradable=False` for both ATKR and
-IRDM, so the true case still fires (both now have entries, so nothing is asked). The null-book hits now go on the run
+IRDM, so the true case still fires (both now have entries, so nothing is asked). The venue hit can lag the Form 25 by
+a session: IRDM's 25-NSE is dated 12-17, its first venue-inactive guard hit 12-18. Until it appears nothing is
+asked; the stale-mark WARNING (any row unmarked for 3 trading days) is the backstop for a name whose venue status
+never flips. The null-book hits now go on the run
 note too (before, only universe, sentinel and real-book names did), so the stale-mark WARNING below can quote the
 reason.
 

@@ -1,9 +1,13 @@
 """Pure, read-only NYSE session calendar (full-day holidays + 13:00 ET early closes).
 
-Display logic only: the dashboard's STALE heartbeats use it to know when a session was never going to run
-(holiday) or ends early (half day); the read-only venue check (``venue_check``, #444) counts sessions to an
-expiry with it, for a page's priority. It touches NO order path, orchestrator gate or kill rule, and makes no
-network calls — the table below is hard-coded from the NYSE's published holiday schedule.
+Not display-only any more. Readers: the dashboard's STALE heartbeats (a session that was never going to run, or
+ends early); the read-only venue check (``venue_check``, #444: sessions to an expiry, for a page's priority, and
+``trading_days_between``, which the stale-mark WARNING counts with, #586); the orchestrator's kill-rule page (no
+page on a non-session day); ``carry`` and ``cheap_repriced`` (session dates for their reads); and
+``corporate_actions`` (#586), where it decides RECORDED values: a register delisting date must be a covered NYSE
+session, and a null-book settlement's ``closed_at`` is that date's session close. It touches no order path, entry
+gate or sizing, and makes no network calls — the table below is hard-coded from the NYSE's published holiday
+schedule.
 
 Coverage is 2026–2027. Outside the table the calendar is *unknown*, so ``is_trading_day`` degrades to the old
 weekday-only rule (``covers`` says whether a date is inside the table); a test pins that the table is not

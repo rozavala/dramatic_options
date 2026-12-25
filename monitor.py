@@ -240,15 +240,20 @@ def monitor_positions(
         dte = (expiry - today).days if expiry else None
 
         # 0. Corporate action (#586): flagged and paged, never booked by the journal alone.
-        deal = settler.due(pos) if settler is not None else None
+        # A row that can never settle against its entry (opened after the delisting close) is flagged the same way.
+        deal, why = settler.check(pos) if settler is not None else (None, None)
+        if why is not None:
+            deal = settler.entry(pos["symbol"])
         if deal is not None:
             res.ca_flagged += 1
-            log.warning("CORPORATE ACTION #%d %s %s: %s — left OPEN, not marked or exited, NOT booked (the venue must "
-                        "show it settled first)", pid, pos["symbol"], pos["contract_symbol"], deal.describe())
+            extra = f"; it cannot settle against the entry: {why}" if why else ""
+            log.warning("CORPORATE ACTION #%d %s %s: %s%s — left OPEN, not marked or exited, NOT booked (the venue "
+                        "must show it settled first)", pid, pos["symbol"], pos["contract_symbol"], deal.describe(),
+                        extra)
             _page_once(conn, pos, today, CORPORATE_ACTION_PAGE,
                        f"#{pid} {pos['symbol']} {contracts}x {pos['contract_symbol']}: {deal.describe()} "
-                       f"({deal.source}). Left OPEN in the journal and not booked; check the venue (an adjusted "
-                       "contract may be held) and book it by hand.")
+                       f"({deal.source}){extra}. Left OPEN in the journal and not booked; check the venue (an "
+                       "adjusted contract may be held) and book it by hand.")
             continue
 
         # 1. Expiry → close at intrinsic (a vertical: long intrinsic − short intrinsic).

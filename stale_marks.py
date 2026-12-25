@@ -120,7 +120,7 @@ def report(conn, *, now: datetime, run_id: int | None, settler: Any = None,
                else "register: UNREADABLE" if unreadable else "register: no entry")
         log.warning("STALE MARK %s — %s; %s", r.describe(), guard, reg)
         parts.append(f"{r.book} #{r.id} {r.symbol} {r.trading_days}td ({why or 'no listing-guard hit'}; "
-                     f"{'register' if entry is not None else 'no register entry'})")
+                     f"{'register' if entry is not None else 'register UNREADABLE' if unreadable else 'no register entry'})")
     if run_id is not None:
         import state
 
