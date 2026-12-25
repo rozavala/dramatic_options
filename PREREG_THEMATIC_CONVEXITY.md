@@ -426,6 +426,14 @@ the waiting posture itself had no pre-registered falsifier (found 2026-07-01,
 >
 >   The null books keep running, and the council stays halted. The stand-down is reversible by the operator's dated
 >   word.
+>
+>   *Dated note 2026-12-25 (operator word "Yes" on #586; `records/2026-12-25_corporate_action_settlement.md`):*
+>   corporate-action settlements (exit reason `corporate_action_settlement`; positions on names delisted through an
+>   acquisition, settled at the deal consideration) **count as resolved positions** for items 2 and 4: in the shadow
+>   book's "≥ 30 resolved" count and in its pooled resolved multiple. They are real outcomes of the strategy's bets.
+>   Both figures, with and without them, keep being reported. On the 12-22 calendar the shadow book then reads 33
+>   resolved after the 02-26 batch instead of 31; the crossing date is unchanged. Lands with the #586 PR. This note
+>   covers the stand-down rule only, not T4.
 > - **The posture review (Decision 5):** one combined review at **Mon 2027-03-01** (the first-Monday boundary after the
 >   2027-02-26 null-book batch), or at the halt trip if that comes first.
 >   - It brings forward the D = 2027-03-02 review, whose trigger ("zero entries ever") is no longer met, so it would not
@@ -479,6 +487,16 @@ not an edge claim (the §1 walls hold). `config.json:convexity_exits.profit_take
 >   in draft PR #476). That cell is **to be frozen by the operator's separate word** (intended before the 2026-12-28
 >   batch); this note does not freeze it. A rule is drafted only if that cell's pre-stated trigger fires. It would be a
 >   structure amendment that lands on a first-Monday boundary.
+
+> **Corporate-action note (dated 2026-12-25, operator word "Sure", settlement option A on #586;
+> `records/2026-12-25_corporate_action_settlement.md`).** A position on a name delisted through an acquisition is
+> settled on the delisting date at intrinsic against the deal consideration (the cash price; for mixed consideration
+> plus the acquirer's shares at the acquirer's close on that date), from a dated register (`corporate_actions.json`),
+> exit reason `corporate_action_settlement`. **The brain-off shadow book** (and 3A/3B) books it in-DB, like expiry, from
+> the Mon 2027-01-04 boundary (`model_mix.null_exits` + `corporate_action_settlement_v1`). **The real book** applies the
+> same rule conservatively: such a position is flagged and paged and stays open until booked by hand, because the
+> journal never claims a close the venue has not made (PREREG_REAL_MONEY_BROKER §3c note 2026-12-25). The profit-take,
+> time-stop and expiry rules and every frozen number are unchanged.
 
 ## 7. Forward measurement — calibration, not a pass-gate
 

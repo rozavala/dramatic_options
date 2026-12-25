@@ -33,6 +33,7 @@ from dataclasses import dataclass, field
 from datetime import date, datetime
 
 import clusters
+import corporate_actions
 import mark_history
 import restricted as restricted_list
 import state
@@ -53,7 +54,10 @@ log = logging.getLogger("shadow_book")
 # (#477): they follow the real monitor's #451 mark_only (mark + settle expiry; profit-take/time-stop wait for an
 # open-market tick). sellable_bid_pt_v1 (#537): a profit-take needs a sellable bid (≥ convexity_exits.min_close_bid)
 # at its triggering tick, in every book. Both land together at boundary B (2026-12-07) as one stamp move.
-NULL_EXITS_STAMP = "closed_tick_mark_only_v1+sellable_bid_pt_v1"
+# corporate_action_settlement_v1 (#586; PREREG_FIXED_BASKET_NULL conformance note 2026-12-25): a row on a name delisted
+# through an acquisition settles at the deal consideration on the delisting date (``corporate_actions``); lands at the
+# Mon 2027-01-04 boundary.
+NULL_EXITS_STAMP = "closed_tick_mark_only_v1+sellable_bid_pt_v1+" + corporate_actions.STAMP
 
 CONTRACT_MULTIPLIER = 100.0
 
@@ -82,6 +86,10 @@ class ShadowMonitorResult:
     unmarked: int = 0
     deferred: int = 0   # #477: a triggered profit-take/time-stop left open on a mark-only (closed-market) tick
     pt_unsellable_bid: int = 0   # #537: a profit-take triggered with its bid under min_close_bid, not acted on (open)
+    ca_settled: int = 0     # #586: closed at a corporate-action settlement (the deal consideration)
+    ca_unsettled: int = 0   # #586: a settlement due whose consideration could not be read (left open)
+    ca_notes: list[str] = field(default_factory=list)   # #586: one run-note text per settlement
+    expiry_held: int = 0    # #586: an expiry close held because the corporate-action register could not be read
 
 
 def _origin_of(theme: Theme) -> str:
@@ -314,7 +322,7 @@ def _intrinsic_value(kind: str, strike: float, underlying_price: float | None) -
 
 def mark_shadow_positions(
     *, conn, clock: Clock, quote_provider: QuoteProvider, config: dict, underlying_price_of=None,
-    mark_only: bool = False, mark_only_cause: str = "market closed",
+    mark_only: bool = False, mark_only_cause: str = "market closed", settler: corporate_actions.Settler | None = None,
 ) -> ShadowMonitorResult:
     """Mark + apply the SAME deterministic exits (profit-take / time-stop / expiry) to the shadow book.
 
@@ -330,7 +338,12 @@ def mark_shadow_positions(
 
     A profit-take needs a sellable bid (#537, ``mark_bound.sellable_bid``: bid ≥ ``convexity_exits.min_close_bid``):
     one triggered on an unsellable quote is not booked that tick (counted ``pt_unsellable_bid``, row left open) — the
-    real book's own rule, so a null book never books a profit-take the real book could not sell."""
+    real book's own rule, so a null book never books a profit-take the real book could not sell.
+
+    ``settler`` (#586): a row on a corporate-action register name past its delisting date settles first, at the deal
+    consideration (``corporate_actions.settle_null_row``; exit reason ``corporate_action_settlement``), in every mode
+    (it is a settlement, not a sale, like expiry); one whose value cannot be read stays open (``ca_unsettled``). It
+    writes no mark history."""
     exits = config.get("convexity_exits", {})
     profit_mult = float(exits.get("profit_take_multiple", 10.0))
     time_stop_dte = int(exits.get("time_stop_dte", 21))
@@ -352,8 +365,26 @@ def mark_shadow_positions(
         expiry = _parse_date(pos["expiry"])
         dte = (expiry - today).days if expiry else None
 
+        # 0. Corporate action (#586): a name delisted through an acquisition settles at the deal consideration.
+        ca = corporate_actions.settle_null_row(conn, pos, table="shadow_positions", settler=settler,
+                                               booked_at=as_of_iso, label="shadow")
+        if ca.outcome == "settled":
+            res.ca_settled += 1
+            res.closed += 1
+            res.ca_notes.append(ca.note)
+            continue
+        if ca.outcome == "unsettled":
+            res.ca_unsettled += 1
+            res.ca_notes.append(ca.note)
+            continue
+        if ca.outcome == "gone":   # an overlapping run closed it: write nothing else to it
+            continue
+
         # 1. Expiry → close at intrinsic.
         if expiry is not None and today >= expiry:
+            if corporate_actions.holds_expiry(settler):   # #586: a broken register must not turn a settlement into expiry
+                res.expiry_held += 1
+                continue
             try:
                 up = underlying_price_of(pos["symbol"]) if underlying_price_of else None
             except Exception as e:  # noqa: BLE001 — #440: per-POSITION, like the mark below; never an invented close
@@ -407,6 +438,10 @@ def mark_shadow_positions(
                    total_premium=total_premium, reason=f"time_stop_{time_stop_dte}dte", as_of=as_of_iso)
             res.time_stopped += 1
             res.closed += 1
+    if corporate_actions.holds_expiry(settler):   # WARNING once per ET day (settler.warn_register), else INFO
+        log.log(logging.WARNING if settler.warn_register else logging.INFO,
+                "%s: corporate-action register unreadable (%s) — %d expiry close(s) HELD this cycle, rows left "
+                "open (fix corporate_actions.json)", "Shadow(null)", settler.register_error, res.expiry_held)
     return res
 
 
@@ -452,6 +487,9 @@ def tail_report(conn) -> dict[str, dict]:
     in_frame = state.shadow_realized_multiples(conn, in_frame_only=True)
     report["shadow_all_in_frame"] = tail_summary([m for ms in in_frame.values() for m in ms])
     report["real_in_frame"] = tail_summary(state.convexity_realized_multiples(conn, in_frame_only=True))
+    # #586: the shadow tail again WITHOUT the corporate-action settlements (the real book books none).
+    excl = state.shadow_realized_multiples(conn, without_corporate_action=True)
+    report["shadow_all_excl_corporate_action"] = tail_summary([m for ms in excl.values() for m in ms])
     return report
 
 

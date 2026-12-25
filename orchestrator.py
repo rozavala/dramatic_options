@@ -44,7 +44,7 @@ import shadow_book
 import shares_basket
 import state
 from broker import AlpacaLiveBroker, AlpacaPaperBroker, PaperBroker
-from clock import Clock, FixedClock, LiveClock
+from clock import Clock, FixedClock, LiveClock, et_date
 from config_loader import (
     ConfigError,
     data_feed_stamp,
@@ -749,6 +749,47 @@ def _confirm_open_after_council(conn, run_id: int, clock: Clock, *, demo: bool, 
     return False
 
 
+def _corporate_action_settler(conn, config: dict, *, client, now: datetime, run_id: int | None):
+    """#586: this cycle's ``corporate_actions.Settler`` (the register + the acquirer-close reader over the existing bars
+    adapter; no client, e.g. demo, means a mixed deal cannot be valued and stays open). An unreadable register gives
+    a Settler with an EMPTY register and ``register_error`` set: nothing settles, the null passes hold their expiry
+    closes this cycle (``corporate_actions.holds_expiry``), the real book runs exactly as on main; logged at WARNING
+    and noted on the run. Never raises."""
+    import corporate_actions
+
+    close_on = None
+    if client is not None:
+        try:
+            close_on = corporate_actions.bars_close_on(client, feed=to_equity_feed(config["data_feed"]["equity_bars"]))
+        except Exception as e:  # noqa: BLE001 — no reader: a mixed deal stays open (UNSETTLED), all cash still settles
+            log.warning("corporate-action acquirer-close reader unavailable (%s): mixed deals stay open", e)
+    try:
+        return corporate_actions.Settler.from_register(now=now, close_on=close_on)
+    except Exception as e:  # noqa: BLE001 — fail-closed: settle nothing and hold null expiries, never silent
+        err = f"{type(e).__name__}: {e}"
+        held = f"null expiries held {et_date(now)}"
+        warn = not corporate_actions.noted(conn, held)   # once per ET day at WARNING; the note every cycle
+        log.log(logging.WARNING if warn else logging.INFO,
+                "corporate-action register unreadable — nothing settles and the null books hold every expiry "
+                "close this cycle (rows stay open); the real book is unaffected: %s", err)
+        if run_id is not None:
+            try:
+                append_run_note(conn, run_id, f"corporate_action: register UNREADABLE ({type(e).__name__}); {held}")
+            except Exception:  # noqa: BLE001 — the note is best-effort
+                pass
+        return corporate_actions.Settler(register={}, now=now, close_on=close_on, register_error=err,
+                                         warn_register=warn)
+
+
+def _note_corporate_actions(conn, run_id: int | None, notes: list[str]) -> None:
+    """#586: one ``corporate_action:`` run-note segment per cycle naming each settlement (or unsettled row)."""
+    if notes and run_id is not None:
+        try:
+            append_run_note(conn, run_id, "corporate_action: " + "; ".join(notes))
+        except Exception as e:  # noqa: BLE001 — the log line already carries each settlement
+            log.warning("corporate_action run note failed: %s", e)
+
+
 def monitor_mode(*, dry_run: bool, market_open: bool, demo: bool) -> tuple[bool, bool]:
     """``(dry_run, mark_only)`` for the real-book monitor pass. Pure → unit-testable.
 
@@ -1274,8 +1315,10 @@ def run_once(cli_live: bool = False, demo: bool = False, monitor_only: bool = Fa
         if reconciled:
             log.info("Reconciled %d pending order(s).", reconciled)
         monitor_dry_run, mark_only = monitor_mode(dry_run=dry_run, market_open=market_open, demo=demo)
+        # #586: the corporate-action register for this cycle (null books settle; the real book is flagged, never booked).
+        settler = _corporate_action_settler(conn, config, client=client, now=clock.now(), run_id=run_id)
         mres = monitor_positions(
-            conn=conn, clock=clock, quote_provider=quote_provider, config=config,
+            settler=settler, conn=conn, clock=clock, quote_provider=quote_provider, config=config,
             underlying_price_of=provider.underlying_price, broker=broker,
             dry_run=monitor_dry_run, mark_only=mark_only,
             mark_only_cause=market_read.mark_only_cause,
@@ -1300,12 +1343,14 @@ def run_once(cli_live: bool = False, demo: bool = False, monitor_only: bool = Fa
             smr = shadow_book.mark_shadow_positions(
                 conn=conn, clock=clock, quote_provider=quote_provider, config=config,
                 underlying_price_of=provider.underlying_price, mark_only=mark_only,
-                mark_only_cause=market_read.mark_only_cause,
+                mark_only_cause=market_read.mark_only_cause, settler=settler,
             )
-            if smr.marked or smr.closed or smr.deferred or smr.pt_unsellable_bid:
-                log.info("Shadow(null) monitor: marked=%d closed=%d (expiry=%d profit=%d time=%d) deferred=%d "
-                         "pt_unsellable_bid=%d", smr.marked, smr.closed, smr.expired, smr.profit_taken, smr.time_stopped,
-                         smr.deferred, smr.pt_unsellable_bid)
+            if smr.marked or smr.closed or smr.deferred or smr.pt_unsellable_bid or smr.ca_unsettled:
+                log.info("Shadow(null) monitor: marked=%d closed=%d (expiry=%d profit=%d time=%d corporate_action=%d) "
+                         "deferred=%d pt_unsellable_bid=%d corporate_action_unsettled=%d", smr.marked, smr.closed,
+                         smr.expired, smr.profit_taken, smr.time_stopped, smr.ca_settled, smr.deferred,
+                         smr.pt_unsellable_bid, smr.ca_unsettled)
+            _note_corporate_actions(conn, run_id, smr.ca_notes)
         except Exception as e:  # noqa: BLE001 — fail-soft: the shadow control never breaks the cycle
             log.warning("shadow mark pass failed (non-fatal): %s", e)
             notify.send("Shadow book mark failed (non-fatal)", str(e))
@@ -1317,12 +1362,14 @@ def run_once(cli_live: bool = False, demo: bool = False, monitor_only: bool = Fa
                 fmr = fixed_basket.mark_fixed_basket_positions(
                     conn=conn, clock=clock, quote_provider=quote_provider, config=config,
                     underlying_price_of=provider.underlying_price, mark_only=mark_only,
-                    mark_only_cause=market_read.mark_only_cause,
+                    mark_only_cause=market_read.mark_only_cause, settler=settler,
                 )
-                if fmr.marked or fmr.closed or fmr.deferred or fmr.pt_unsellable_bid:
-                    log.info("No-gate(3A) monitor: marked=%d closed=%d (expiry=%d profit=%d time=%d) deferred=%d "
-                             "pt_unsellable_bid=%d", fmr.marked, fmr.closed, fmr.expired, fmr.profit_taken,
-                             fmr.time_stopped, fmr.deferred, fmr.pt_unsellable_bid)
+                if fmr.marked or fmr.closed or fmr.deferred or fmr.pt_unsellable_bid or fmr.ca_unsettled:
+                    log.info("No-gate(3A) monitor: marked=%d closed=%d (expiry=%d profit=%d time=%d "
+                             "corporate_action=%d) deferred=%d pt_unsellable_bid=%d corporate_action_unsettled=%d",
+                             fmr.marked, fmr.closed, fmr.expired, fmr.profit_taken, fmr.time_stopped, fmr.ca_settled,
+                             fmr.deferred, fmr.pt_unsellable_bid, fmr.ca_unsettled)
+                _note_corporate_actions(conn, run_id, fmr.ca_notes)
             except Exception as e:  # noqa: BLE001 — fail-soft: the gate null never breaks the cycle
                 log.warning("no-gate 3A mark pass failed (non-fatal): %s", e)
                 notify.send("Fixed-basket 3A mark failed (non-fatal)", str(e))
@@ -1330,6 +1377,17 @@ def run_once(cli_live: bool = False, demo: bool = False, monitor_only: bool = Fa
         # 1c'. #593: one line for this cycle's mark-history writes across every book (real, shadow, 3A, 3B): INFO, or a
         #      WARNING with the counts when any write failed. Telemetry only; never raises.
         mark_history.log_cycle_tally()
+        # 1c''. #586: open rows in any book unmarked for >= 3 NYSE trading days: the cycle's "Stale marks:" line, a
+        #       WARNING per row naming the listing guard's reason, and a run note. Telemetry only; never raises.
+        try:
+            import stale_marks
+
+            if mres.ca_flagged:   # #586: real positions on a delisted register name: open, paged, never booked here
+                log.warning("Monitor: corporate_action_flagged=%d real position(s) left open, not booked",
+                            mres.ca_flagged)
+            stale_marks.report(conn, now=clock.now(), run_id=run_id, settler=settler)
+        except Exception as e:  # noqa: BLE001 — telemetry never breaks the cycle, but it says it failed
+            log.warning("stale-mark check failed (non-fatal): %s", e)
 
         # 1d. Drawdown pages (#355/#366 warn, #370 kill-rule trip; operator: L1 + L2) — right after the monitor
         #     pass, so it reads the marks this cycle just wrote. Runs in L1 and in every L2 --monitor tick (a

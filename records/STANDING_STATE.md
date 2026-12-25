@@ -31,6 +31,38 @@ The header's absence is itself a signal.
     of 18 shadow puts. Reads label bounded positions as their own class. The choice between an eligibility rule and a
     lower take goes to calibration v3's put cell (#460 / draft #476), **to be frozen by the operator's separate word**
     (intended before 12-28; a separate draft PR); it is not frozen here.
+- **Operator word 2026-12-25 ("Sure", to the recommendation put to them; recorded on #586): settlement option A for
+  positions on names delisted through an acquisition** (`records/2026-12-25_corporate_action_settlement.md`;
+  PREREG_FIXED_BASKET_NULL conformance note, PREREG_THEMATIC_CONVEXITY §6a note and PREREG_REAL_MONEY_BROKER §3c note,
+  all 2026-12-25). **Not in force until its PR merges; it lands at the Mon 2027-01-04 boundary with #576 and #584.**
+  - **The rule:** settle on the delisting date at intrinsic against the deal consideration from a dated register
+    (`corporate_actions.json`): the cash price, plus for mixed consideration the acquirer's shares at its close on the
+    delisting date. Exit reason `corporate_action_settlement`; every read shows results with and without them.
+    Known approximation: a mixed deal's adjusted option keeps trading to expiry; its remaining time value is ignored.
+    Options B (void) and C (leave open to expiry) not taken.
+  - **Null books:** settle in-DB at the first monitor pass after the deploy (the Mon 01-04 09:00 ET L2), `closed_at` =
+    the delisting date's close, booked late and marked so. IRDM's three rows (shadow #26, 3A #56, 3B #27) settle at
+    $27.00 + 0.4000 × RKLB 12-17 close (56.75 in the cache) = $49.70 against C75/C55: **0×** each. ATKR's three rows
+    (shadow #18, 3A #47, 3B #17) settle at $95.00 cash (8-K 0001666138-26-000041, Closing Date 2026-10-19, halted
+    before that day's open) against C100: **0×** each, `closed_at` 2026-10-19. The settlement date is the merger's
+    closing date as stated in the completion 8-K.
+  - **Real book:** the same rule, conservatively: flagged and paged once per ET day, never booked by the system (booking
+    on a venue read is #596: an adjusted contract trades under a new root). Until hand-booked it keeps its slot, its
+    cluster budget and its last mark in the drawdown figure, also past expiry (main would book `expiry`). No real
+    position is on a delisted name.
+  - **Operator word 2026-12-25 ("Yes", recorded on #586): the settlements COUNT as resolved** wherever the 12-22
+    stand-down rule reads the comparison books (the "shadow ≥ 30 resolved" count and the pooled resolved multiple):
+    they are real outcomes of the strategy's bets. Both figures keep being reported. Shadow reads 33 resolved after
+    02-26, not 31; the crossing date is unchanged. T4: nothing changes, both figures reported. Each null book gains
+    two resolved rows, all 0×.
+  - **Stamp:** `model_mix.null_exits` → `closed_tick_mark_only_v1+sellable_bid_pt_v1+corporate_action_settlement_v1`
+    from the Mon 01-04 L1. No `frame_version` or `data_feed` move. The kill rule (real book only) and every frozen number
+    are unchanged.
+  - **Visibility (not segmenting):** any open row in any book unmarked for >= 3 NYSE trading days is a WARNING naming
+    the row and the listing guard's reason, a `Stale marks:` line every cycle and a `stale_marks:` run note; a held
+    name the venue reports inactive with no register entry is a listing-guard WARNING (`register_needed=`; a Form 25
+    alone, as for HL and MRK, does not ask). An unreadable register settles nothing and holds the null books' expiry
+    closes that cycle.
 - **Operator word 2026-12-21 ("Sure, A makes sense", on #589; relayed to CC): the §10.12 probe look, A on both
   questions** (`records/2026-12-22_probe_look_10_12_decision.md`; PREREG_COUNCIL_GATE_SEPARATION §10.12 "Look recorded" note). Per §10.12, pre-stated: Read 1
   not evaluable (0 floor-contact names; no k-read look owed); Read 2 100% (≥ 80%; the lone-`include=false` fallback
@@ -500,6 +532,10 @@ The header's absence is itself a signal.
   19 in 3A, and 25 in 3B (marks −95%). ATKR and IRDM stay open, unmarked (#586). Real PL has no sellable bid, is
   orphaned, and settles at expiry on 01-15 (−$690; no dry-clock reset). Strategy review 12-22: read the capped puts as
   their own class (Decision 6).
+- **Mon 2027-01-04 (with the boundary deploy; #586, if merged):** the null books' IRDM rows (shadow #26, 3A #56, 3B #27)
+  and ATKR rows (shadow #18, 3A #47, 3B #17) settle as `corporate_action_settlement` at 0× at the 09:00 ET L2,
+  `closed_at` 2026-12-17 and 2026-10-19 (late bookings); `stale_marks` then reads n=0; the 01-04 L1 carries
+  `null_exits` + `corporate_action_settlement_v1`.
 - **Mon 2027-03-01 (or at the drawdown-halt trip if earlier): the combined posture review** (strategy review 12-22,
   Decision 5; PREREG_THEMATIC_CONVEXITY §6 note). It brings forward the D = 2027-03-02 review. It reads:
   - the Decision 1 re-anchor test (a 10× close in some book);

@@ -147,3 +147,21 @@ the venue-checked expiry path (#481 compares broker and journal before expiry). 
 closed while the contract is still held at the broker. Also owed before T4: confirm the broker's auto-exercise policy
 for long options (thresholds; whether a do-not-exercise instruction exists) from its documentation. Lands at boundary
 B, **Mon 2026-12-07** (it changes when a real-book close is booked).
+
+> **§3c note (dated 2026-12-25, operator word "Sure", settlement option A on #586;
+> `records/2026-12-25_corporate_action_settlement.md`): a real position on a name delisted through an acquisition is
+> flagged, never booked by the journal alone.** When a real position's symbol has a corporate-action register entry
+> whose delisting date has closed, the monitor leaves the row OPEN, neither marks nor exits it (after a real
+> delisting the old contract no longer trades; an entry whose date is typed too early for a name that still trades
+> also turns that position's marks and exits off, with a daily page, until the entry is corrected; the control is the
+> operator's review of the dated register PR), counts it `corporate_action_flagged`, logs a WARNING and pages once per ET day. Booking it is the
+> operator's, by hand, once the venue shows it. Automatic booking on a venue read is deferred: after a mixed deal the
+> contract is adjusted to a new root, so a 0 read of the original symbol is not proof of settlement. No order is sent.
+>
+> **§3c note, continued (dated 2026-12-25, #599 review): what "never booked by the journal alone" means in practice.**
+> The system never books a flagged real position. Until the operator books it by hand it keeps its slot (the open
+> count), its cluster budget, and its last mark inside the drawdown figure (unmarked: at cost), and this holds past
+> its own expiry too: the flag precedes the expiry step, so the monitor does not book `expiry` on it. That differs
+> from main, which would book `expiry` at intrinsic on the expiry date. It is paged once per ET day for as long as it
+> stays open. Automatic booking on a venue read is #596. An unreadable corporate-action register flags nothing: the
+> real book then runs exactly as on main.

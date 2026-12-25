@@ -104,6 +104,18 @@ A `frame_version` move is dated at the first run of any kind that carries it, wh
 - Execution-only changes (carry-over, 10-29).
 - Telemetry.
 
+## Staged for Mon 2027-01-04: corporate-action settlement (#586; not yet in `runs`)
+
+The row moves into the table above, with its run id, once the first run carrying it exists. Source: STANDING_STATE
+(operator word 2026-12-25, settlement option A) and `records/2026-12-25_corporate_action_settlement.md`; the #586 PR
+(branch `fix/586-corporate-action-settlement`), to merge on the 2027-01-02/03 weekend with #576 and #584.
+- `model_mix` key `null_exits`: `closed_tick_mark_only_v1+sellable_bid_pt_v1` →
+  `closed_tick_mark_only_v1+sellable_bid_pt_v1+corporate_action_settlement_v1`. Cause: a null-book position on a name
+  delisted through an acquisition settles at the deal consideration (PREREG_FIXED_BASKET_NULL conformance note
+  2026-12-25). It segments the null books (exits). First council L1: Mon 2027-01-04. The first settlements book at the
+  09:00 ET L2 tick before it, with `closed_at` on the delisting date: read their segment by the booking (`marked_at`).
+- Not stamped: the real-book flag (it books nothing) and the stale-mark WARNING (telemetry).
+
 ## Boundaries outside `runs`
 
 These segment a weekly sweep's own ledger, not `runs`. The script cannot see them.

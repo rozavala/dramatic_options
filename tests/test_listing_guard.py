@@ -6,6 +6,8 @@ import json
 import logging
 from datetime import UTC, datetime, timedelta
 
+import pytest
+
 import listing_guard as lg
 import state
 from data.cache import PointInTimeCache
@@ -123,10 +125,10 @@ class Pager:
         return True
 
 
-def _run(conn, f, as_of, pager, config=None):
+def _run(conn, f, as_of, pager, config=None, register=None, asset_of=None):
     roles = lg.names_to_check(config or {}, conn, as_of=as_of)
-    res = lg.check_names(roles, f, as_of)
-    return lg.dispose(conn, res, roles, as_of=as_of, run_id=None, notify_send=pager)
+    res = lg.check_names(roles, f, as_of, asset_of=asset_of)
+    return lg.dispose(conn, res, roles, as_of=as_of, run_id=None, notify_send=pager, register=register)
 
 
 def test_pending_deal_on_held_name_pages_once_not_on_the_next_run(tmp_path, convexity_db):
@@ -150,14 +152,44 @@ def test_a_new_accession_on_the_same_held_name_pages_again(tmp_path, convexity_d
     assert len(pager.calls) == 2 and "25-NSE" in pager.calls[1][1] and "DEFM14A" not in pager.calls[1][1]
 
 
+def _inactive(sym):
+    return {"status": "inactive", "tradable": False}
+
+
 def test_null_book_only_hit_is_logged_not_paged(tmp_path, convexity_db, caplog):
     _open_shadow(convexity_db)
     pager = Pager()
     with caplog.at_level(logging.INFO, logger="listing_guard"):
-        line = _run(convexity_db, _filings(tmp_path, {"ATKR": [ATKR_25NSE]}), _at(2026, 10, 20), pager)
+        line = _run(convexity_db, _filings(tmp_path, {"ATKR": [ATKR_25NSE]}), _at(2026, 10, 20), pager, register=set(),
+                    asset_of=_inactive)
     assert pager.calls == []
-    assert "delisting=1" in line and "paged=0" in line and " hits=" not in line   # not on the run note either
+    # #586: a null-only hit is now on the run note (the stale-mark WARNING names the row's reason from it), and a held
+    # name the VENUE reports inactive with no corporate-action register entry is a WARNING named there; never paged.
+    assert "delisting=1" in line and "paged=0" in line and " hits=ATKR(null) delisting:25-NSE@2026-10-19" in line
+    assert "register_needed=ATKR" in line
     assert any("ATKR [null]" in r.getMessage() for r in caplog.records)
+    assert any(r.levelno == logging.WARNING and "NO corporate-action register entry" in r.getMessage()
+               for r in caplog.records)
+
+
+def _active(sym):
+    return {"status": "active", "tradable": True}
+
+
+@pytest.mark.parametrize("records,register,asset_of", [
+    ([ATKR_25NSE], set(), _active),     # a Form 25 alone: HL / MRK (a preferred series, a matured note) still trade
+    ([ATKR_DEFM14A], set(), _active),   # a pending deal alone
+    ([ATKR_25NSE], None, _inactive),    # the register unreadable: the cycle already says so; ask for no entry
+])
+def test_a_held_name_the_venue_still_trades_asks_for_no_register_entry(tmp_path, convexity_db, caplog, records,
+                                                                        register, asset_of):
+    """#586 review: only the venue class (inactive / not tradable) means the stock itself is gone."""
+    _open_shadow(convexity_db)
+    with caplog.at_level(logging.INFO, logger="listing_guard"):
+        line = _run(convexity_db, _filings(tmp_path, {"ATKR": records}), _at(2026, 10, 20), Pager(),
+                    register=register, asset_of=asset_of)
+    assert " hits=ATKR(null)" in line and "register_needed" not in line
+    assert not any("register entry" in r.getMessage() for r in caplog.records if r.levelno >= logging.WARNING)
 
 
 def test_universe_hit_is_noted_on_the_run_and_nothing_is_edited(tmp_path, convexity_db):
@@ -435,3 +467,13 @@ def test_smoke_report_lists_hits_and_every_form_seen(tmp_path):
     assert "hits: 2" in out and "15-12G" not in out             # 10-29 is after as_of
     for form in ("DEFM14A", "8-K", "25-NSE"):
         assert f"  {form}" in out
+
+
+def test_a_held_delisted_name_with_a_register_entry_needs_nothing(tmp_path, convexity_db, caplog):
+    """#586: with ATKR in the corporate-action register the guard asks for nothing (the settlement handles it)."""
+    _open_shadow(convexity_db)
+    with caplog.at_level(logging.WARNING, logger="listing_guard"):
+        line = _run(convexity_db, _filings(tmp_path, {"ATKR": [ATKR_25NSE]}), _at(2026, 10, 20), Pager(),
+                    register={"ATKR"}, asset_of=_inactive)
+    assert "register_needed" not in line and " hits=ATKR(null)" in line
+    assert not any("NO corporate-action register entry" in r.getMessage() for r in caplog.records)

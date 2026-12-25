@@ -333,4 +333,5 @@ def test_the_floor_is_min_close_bid_with_the_monitors_default():
 
 
 def test_the_null_exits_stamp_carries_both_rules():
-    assert shadow_book.NULL_EXITS_STAMP == "closed_tick_mark_only_v1+sellable_bid_pt_v1"
+    # #586: + corporate_action_settlement_v1 (the 2027-01-04 boundary)
+    assert shadow_book.NULL_EXITS_STAMP == "closed_tick_mark_only_v1+sellable_bid_pt_v1+corporate_action_settlement_v1"

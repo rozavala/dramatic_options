@@ -228,4 +228,5 @@ def test_the_orchestrator_passes_the_market_read_cause_to_both_null_books(monkey
 
 
 def test_no_stamp_moves():
-    assert shadow_book.NULL_EXITS_STAMP == "closed_tick_mark_only_v1+sellable_bid_pt_v1"
+    # #586: + corporate_action_settlement_v1 (the 2027-01-04 boundary)
+    assert shadow_book.NULL_EXITS_STAMP == "closed_tick_mark_only_v1+sellable_bid_pt_v1+corporate_action_settlement_v1"

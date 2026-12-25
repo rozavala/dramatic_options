@@ -729,6 +729,12 @@ def performance_panel(conn) -> dict:
     fb_in = state.fixed_basket_realized_multiples(conn, in_frame_only=True)
     for book in fb_all:
         cis[f"nogate_{book}_in_frame"] = _bootstrap_p95_ci(fb_in.get(book, []))
+    # #586: the null-book p95s again WITHOUT the corporate-action settlements (with / without, never deleted).
+    cis["shadow_all_excl_corporate_action"] = _bootstrap_p95_ci(
+        [m for ms in state.shadow_realized_multiples(conn, without_corporate_action=True).values() for m in ms])
+    fb_ex = state.fixed_basket_realized_multiples(conn, without_corporate_action=True)
+    for book in fb_all:
+        cis[f"nogate_{book}_excl_corporate_action"] = _bootstrap_p95_ci(fb_ex.get(book, []))
     return {
         "tails": tails,
         "p95_ci": cis,  # the §5 "see the overlap" substrate; no gap verdict
@@ -1746,6 +1752,11 @@ def t4_scoreboard(conn, config: dict, *, recent_council: int = RECENT_COUNCIL_N)
     shadow_n = sum(len(v) for v in state.shadow_realized_multiples(conn).values())
     fb = state.fixed_basket_realized_multiples(conn)
     fb3a_n = len(fb.get("union_nogate", []))
+    # #586: the null counts again without the corporate-action settlements, shown beside (never instead of) them.
+    shadow_x = sum(len(v) for v in state.shadow_realized_multiples(conn, without_corporate_action=True).values())
+    fb3a_x = len(state.fixed_basket_realized_multiples(conn, without_corporate_action=True).get("union_nogate", []))
+    ca_note = (f"; excl. corporate-action settlements: shadow={shadow_x}, 3A={fb3a_x}"
+               if (shadow_x, fb3a_x) != (shadow_n, fb3a_n) else "")
 
     return {
         "conditions": [
@@ -1754,7 +1765,7 @@ def t4_scoreboard(conn, config: dict, *, recent_council: int = RECENT_COUNCIL_N)
              "detail": (f"need the last {recent_council} council runs ALL ROUNDTRIP_CONFIRMED "
                         f"(≥2, parse_fail censored){c1_why} — {c1_detail}")},
             {"id": 2, "name": "null reads live-plumbed (resolved counts + CIs)", "checkable": False,
-             "verdict": None, "detail": f"resolved — real={real_n}, shadow={shadow_n}, 3A={fb3a_n} "
+             "verdict": None, "detail": f"resolved — real={real_n}, shadow={shadow_n}, 3A={fb3a_n}{ca_note} "
                                         "(accruing; verdict deferred to the null layer)"},
             {"id": 3, "name": "cluster-cap breach audit (zero breaches)", "checkable": True,
              "verdict": ("VACUOUS" if breach["vacuous"] else ("PASS" if breach["n_breaches"] == 0 else "BREACH")),

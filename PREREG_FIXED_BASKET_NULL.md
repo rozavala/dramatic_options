@@ -338,3 +338,20 @@ time-stop is booked either** (booking it would put the same junk mark under anot
 to expiry and settles at intrinsic, never at the junk mark. Thresholds, `min_close_bid`, the time-stop rule and expiry
 are otherwise unchanged. Lands with #477 at boundary B, **Mon 2026-12-07**, under the same `model_mix.null_exits` stamp
 (one null-book stamp move), outside the §10.12 probe's 12-07 → 12-18 freeze.
+
+## Conformance note (2026-12-25, operator word "Sure", settlement option A on #586): positions on names delisted through an acquisition settle at the deal consideration
+
+A null-book position (shadow, 3A, 3B) on a name delisted through an acquisition used to stay open and unmarked
+(ATKR since 2026-10-19, IRDM since 2026-12-17) until its own expiry, where the expiry path would close it as `expiry`. **Now** it settles on the delisting date at intrinsic against the deal
+consideration in the corporate-action register (`corporate_actions.json`, dated, operator-reviewed; data, never
+inferred): the cash price, plus for mixed consideration the acquirer's shares valued at the acquirer's close on the
+delisting date. Calls `max(0, c − K)`, puts `max(0, K − c)`, debit verticals long minus short, floored at 0. `closed_at`
+is the delisting date's close; the booking time is on the row (`marked_at`) and the run note, because the first
+booking is late. Exit reason `corporate_action_settlement`; every tail and count can be read with and without these
+closes. No entry, or an acquirer price that cannot be read, leaves the row open and flagged; nothing is ever guessed or
+booked in part. This applies §6's survivorship principle (a delisted or acquired name resolves, never silently drops)
+to the option nulls. Known approximation: a mixed-consideration option really keeps trading as an adjusted contract
+until expiry; settling on the delisting date ignores its remaining time value. Options B (void) and C (leave open to
+expiry) were not taken. Lands at the **Mon 2027-01-04** boundary under `model_mix.null_exits` +
+`corporate_action_settlement_v1`. Positions already closed stay as booked. Full text:
+`records/2026-12-25_corporate_action_settlement.md`.

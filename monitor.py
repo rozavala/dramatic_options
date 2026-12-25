@@ -134,6 +134,7 @@ class MonitorResult:
     unmarked: int = 0
     realized_pnl: float = 0.0
     notes: list[str] = field(default_factory=list)
+    ca_flagged: int = 0       # #586: on a corporate-action register name past its delisting date: open, paged, unbooked
 
 
 def _exit_spot(underlying_price_of, symbol: str) -> float | None:
@@ -170,6 +171,7 @@ def monitor_positions(
     config: dict,
     underlying_price_of=None,
     broker=None,
+    settler=None,
     dry_run: bool = True,
     mark_only: bool = False,
     mark_only_cause: str = "market closed",
@@ -193,6 +195,12 @@ def monitor_positions(
     still triggers and is sellable; left open as ``orphaned`` if its bid is below ``min_close_bid``).
     ``mark_only_cause`` is what each deferral logs as the reason: "market closed", or (#558) "market-state read
     FAILED" when the orchestrator could not read the market state.
+
+    ``settler`` (#586, a ``corporate_actions.Settler``): a real position on a corporate-action register name past its
+    delisting date is NOT booked here in any mode. It is left open, not marked and not exited (the old contract
+    symbol no longer trades; an adjusted contract may still be held at the venue), counted ``ca_flagged``, logged at
+    WARNING and paged once per ET day (``CORPORATE_ACTION_PAGE``): the journal never claims a close the venue has not
+    made. Booking it is a stated deferral of the #586 PR.
 
     A profit-take needs a sellable bid (#537, ``mark_bound.sellable_bid``: bid ≥ ``min_close_bid``; a vertical's long
     leg): one that triggers on an unsellable quote is not acted on that tick (counted ``pt_unsellable_bid``; no sell,
@@ -230,6 +238,23 @@ def monitor_positions(
         entry_pc = float(pos["entry_premium_per_contract"])
         expiry = _parse_date(pos["expiry"])
         dte = (expiry - today).days if expiry else None
+
+        # 0. Corporate action (#586): flagged and paged, never booked by the journal alone.
+        # A row that can never settle against its entry (opened after the delisting close) is flagged the same way.
+        deal, why = settler.check(pos) if settler is not None else (None, None)
+        if why is not None:
+            deal = settler.entry(pos["symbol"])
+        if deal is not None:
+            res.ca_flagged += 1
+            extra = f"; it cannot settle against the entry: {why}" if why else ""
+            log.warning("CORPORATE ACTION #%d %s %s: %s%s — left OPEN, not marked or exited, NOT booked (the venue "
+                        "must show it settled first)", pid, pos["symbol"], pos["contract_symbol"], deal.describe(),
+                        extra)
+            _page_once(conn, pos, today, CORPORATE_ACTION_PAGE,
+                       f"#{pid} {pos['symbol']} {contracts}x {pos['contract_symbol']}: {deal.describe()} "
+                       f"({deal.source}){extra}. Left OPEN in the journal and not booked; check the venue (an "
+                       "adjusted contract may be held) and book it by hand.")
+            continue
 
         # 1. Expiry → close at intrinsic (a vertical: long intrinsic − short intrinsic).
         if expiry is not None and today >= expiry:
@@ -459,6 +484,7 @@ def _exit_real_or_sim(
 
 
 ORPHAN_PAGE = "REAL POSITION ORPHANED (UNSELLABLE)"
+CORPORATE_ACTION_PAGE = "CORPORATE ACTION ON A REAL POSITION (NOT BOOKED)"
 
 
 def _orphan(conn, pos, *, trigger, why, mid, today, as_of_iso, res, counter) -> None:
