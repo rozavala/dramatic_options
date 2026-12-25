@@ -42,9 +42,10 @@ The header's absence is itself a signal.
     Options B (void) and C (leave open to expiry) not taken.
   - **Null books:** settle in-DB at the first monitor pass after the deploy (the Mon 01-04 09:00 ET L2), `closed_at` =
     the delisting date's close, booked late and marked so. IRDM's three rows (shadow #26, 3A #56, 3B #27) settle at
-    $27.00 + 0.4000 × RKLB 12-17 close (56.75 in the cache) = $49.70 against C75/C55: **0×** each. **ATKR is not in the
-    register** (its cash price is not verified from a primary filing); its three rows (shadow #18, 3A #47, 3B #17) stay
-    open and flagged until a dated entry is added.
+    $27.00 + 0.4000 × RKLB 12-17 close (56.75 in the cache) = $49.70 against C75/C55: **0×** each. ATKR's three rows
+    (shadow #18, 3A #47, 3B #17) settle at $95.00 cash (8-K 0001666138-26-000041, Closing Date 2026-10-19, halted
+    before that day's open) against C100: **0×** each, `closed_at` 2026-10-19. The settlement date is the merger's
+    closing date as stated in the completion 8-K.
   - **Real book:** the same rule, conservatively: flagged and paged, never booked by the journal alone (booking on a
     venue read is deferred: an adjusted contract trades under a new root). No real position is on a delisted name.
   - **Stamp:** `model_mix.null_exits` → `closed_tick_mark_only_v1+sellable_bid_pt_v1+corporate_action_settlement_v1`
@@ -523,8 +524,8 @@ The header's absence is itself a signal.
   orphaned, and settles at expiry on 01-15 (−$690; no dry-clock reset). Strategy review 12-22: read the capped puts as
   their own class (Decision 6).
 - **Mon 2027-01-04 (with the boundary deploy; #586, if merged):** the null books' IRDM rows (shadow #26, 3A #56, 3B #27)
-  settle as `corporate_action_settlement` at 0× at the 09:00 ET L2, `closed_at` 2026-12-17 (a late booking); the ATKR
-  rows stay open with a `stale_marks` WARNING until ATKR's register entry is verified and added; the 01-04 L1 carries
+  and ATKR rows (shadow #18, 3A #47, 3B #17) settle as `corporate_action_settlement` at 0× at the 09:00 ET L2,
+  `closed_at` 2026-12-17 and 2026-10-19 (late bookings); `stale_marks` then reads n=0; the 01-04 L1 carries
   `null_exits` + `corporate_action_settlement_v1`.
 - **Mon 2027-03-01 (or at the drawdown-halt trip if earlier): the combined posture review** (strategy review 12-22,
   Decision 5; PREREG_THEMATIC_CONVEXITY §6 note). It brings forward the D = 2027-03-02 review. It reads:

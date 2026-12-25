@@ -123,10 +123,10 @@ class Pager:
         return True
 
 
-def _run(conn, f, as_of, pager, config=None):
+def _run(conn, f, as_of, pager, config=None, register=None):
     roles = lg.names_to_check(config or {}, conn, as_of=as_of)
     res = lg.check_names(roles, f, as_of)
-    return lg.dispose(conn, res, roles, as_of=as_of, run_id=None, notify_send=pager)
+    return lg.dispose(conn, res, roles, as_of=as_of, run_id=None, notify_send=pager, register=register)
 
 
 def test_pending_deal_on_held_name_pages_once_not_on_the_next_run(tmp_path, convexity_db):
@@ -154,7 +154,7 @@ def test_null_book_only_hit_is_logged_not_paged(tmp_path, convexity_db, caplog):
     _open_shadow(convexity_db)
     pager = Pager()
     with caplog.at_level(logging.INFO, logger="listing_guard"):
-        line = _run(convexity_db, _filings(tmp_path, {"ATKR": [ATKR_25NSE]}), _at(2026, 10, 20), pager)
+        line = _run(convexity_db, _filings(tmp_path, {"ATKR": [ATKR_25NSE]}), _at(2026, 10, 20), pager, register=set())
     assert pager.calls == []
     # #586: a null-only hit is now on the run note (the stale-mark WARNING names the row's reason from it), and a held
     # delisted name with no corporate-action register entry is a WARNING named there; still never paged.
@@ -440,3 +440,13 @@ def test_smoke_report_lists_hits_and_every_form_seen(tmp_path):
     assert "hits: 2" in out and "15-12G" not in out             # 10-29 is after as_of
     for form in ("DEFM14A", "8-K", "25-NSE"):
         assert f"  {form}" in out
+
+
+def test_a_held_delisted_name_with_a_register_entry_needs_nothing(tmp_path, convexity_db, caplog):
+    """#586: with ATKR in the corporate-action register the guard asks for nothing (the settlement handles it)."""
+    _open_shadow(convexity_db)
+    with caplog.at_level(logging.WARNING, logger="listing_guard"):
+        line = _run(convexity_db, _filings(tmp_path, {"ATKR": [ATKR_25NSE]}), _at(2026, 10, 20), Pager(),
+                    register={"ATKR"})
+    assert "register_needed" not in line and " hits=ATKR(null)" in line
+    assert not any("NO corporate-action register entry" in r.getMessage() for r in caplog.records)

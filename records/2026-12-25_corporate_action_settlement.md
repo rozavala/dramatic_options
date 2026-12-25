@@ -62,10 +62,23 @@ WARNING below can quote the reason.
 | Symbol | Delisting date | Consideration | Source | Status |
 |---|---|---|---|---|
 | IRDM | 2026-12-17 | $27.00 cash + 0.4000 RKLB | 8-K 0000950103-26-019386 (Item 2.01, merger completed); Form 25-NSE 0001354457-26-001208 (Nasdaq, common stock); `records/2026-12-19_irdm_removal.md`, checked against EDGAR 2026-12-19 | **entered** |
-| ATKR | 2026-10-19 (25-NSE 0000876661-26-000843; 8-K 0001666138-26-000041, Items 2.01/3.01) | all cash, per-share price **not verified** | the 8-K's Item 2.01 states it; EDGAR refused the build's read (it requires a contact User-Agent the build does not send), and no record or cache in the repo states the price | **not entered** (#597); its three rows stay open and flagged until a dated entry is added |
+| ATKR | 2026-10-19 | **$95.00 cash** (all cash; buyer Prysmian S.p.A.) | 8-K 0001666138-26-000041 (Item 2.01: each share "was converted into the right to receive $95.00 in cash, without interest"; "On October 19, 2026 (the "Closing Date")"; Item 3.01: the NYSE asked to "halt trading of the Company Stock on the NYSE prior to the opening of trading on the Closing Date" and to file a Form 25); Form 25-NSE 0000876661-26-000843 (2026-10-19). **Verified from the 8-K via the session's fetch agent on 2026-12-25** (HTTP 200, read in full; the accession is derived from the document's EDGAR path, it is not printed on the page; the page gives no Form 25 filing or effective date). The build's own read through the EDGAR adapter was refused (403: SEC requires a contact User-Agent) | **entered** |
 
-IRDM's delisting date is the merger's completion date: the 8-K was filed at 09:17 ET on 2026-12-17, the 25-NSE at
-09:24 ET, and the bars cache holds no IRDM bar after 12-16.
+**How the delisting (settlement) date is defined: the merger's closing date as stated in the completion 8-K.** When
+the exchange halts the stock before the open on that date, as for both entries, the closing date is the day the old
+security stops trading and the holders' right to the consideration starts; it is the settlement date even though no
+session traded the stock that day. IRDM: the 8-K was filed at 09:17 ET on 2026-12-17, the 25-NSE at 09:24 ET, and the
+bars cache holds no IRDM bar after 12-16. ATKR: halted before the 10-19 open; its last bar is 94.96 on 10-16 (Fri).
+
+**An oddity, stated: the null books marked ATKR at 2026-10-19 14:00 UTC (10:00 ET), after the halt.** The marks on
+shadow #18 and 3A #47 / 3B #17 are 0.015 per share, stamped 14:00:02 and 14:00:30 UTC by L2 run #1718. The mark pass
+prices the option contract from the option quote provider, not from the stock, so a halt of the underlying does not
+by itself stop it: at the 10:00 ET tick the provider still returned a quote for ATKR270115C00100000, and the mark
+(a mid, bounded per #533) was 0.015. Journald for that day shows the next tick lose exactly those rows: `Shadow(null)
+monitor: marked=42` at 14:00 UTC → `marked=41` at 14:30 UTC, and `No-gate(3A) monitor: marked=82` → `marked=80`
+(the 3A pass marks 3A and 3B), and the rows have been unmarked since. The bid and ask behind the 0.015 are not on
+record: the log lines carry counts only, and per-mark history (`position_marks`, #594) did not exist in October. A
+quote on a contract whose underlying was halted before the open was never a tradable price; under this rule the rows settle at 0 regardless.
 
 ## The real book: flagged and paged, never booked by the journal
 
@@ -107,8 +120,9 @@ record-segmenting: the first books nothing, the second is telemetry. `frame_vers
 
 ## What changes retroactively when the rows book (a late booking of a past event)
 
-- **The rows:** they close with `closed_at` = the delisting date's close (IRDM: 2026-12-17 21:00 UTC), so any read by
-  `closed_at` sees them as resolved on 12-17, before the 12-28 batch. Their `marked_at` shows the booking (01-04).
+- **The rows:** they close with `closed_at` = the delisting date's close (ATKR: 2026-10-19 20:00 UTC; IRDM: 2026-12-17
+  21:00 UTC), so any read by `closed_at` sees them as resolved then, before the 12-28 batch. Their `marked_at` shows
+  the booking (01-04).
 - **Stamps:** none change on past runs. The `null_exits` value moves forward from the 01-04 L1 only.
 - **Kill rule (§6):** nothing. The drawdown and dry legs and payoff P1 read the real book only, and the real book books
   no corporate action here.
@@ -144,14 +158,12 @@ RKLB's daily close dated 2026-12-17 in the live bars cache is **56.75**, so IRDM
 | shadow | #26 | IRDM270115C00075000 | C 75 | 9 | $922.50 | $49.70 | 0.00 | 0.00× | −$922.50 |
 | 3A `union_nogate` | #56 | IRDM270115C00075000 | C 75 | 9 | $922.50 | $49.70 | 0.00 | 0.00× | −$922.50 |
 | 3B `basket_nogate` | #27 | IRDM270115C00055000 | C 55 | 1 | $732.50 | $49.70 | 0.00 | 0.00× | −$732.50 |
-| shadow | #18 | ATKR270115C00100000 | C 100 | 4 | $890.00 | not entered | — | — | stays open |
-| 3A `union_nogate` | #47 | ATKR270115C00100000 | C 100 | 4 | $890.00 | not entered | — | — | stays open |
-| 3B `basket_nogate` | #17 | ATKR270115C00100000 | C 100 | 1 | $618.50 | not entered | — | — | stays open |
+| shadow | #18 | ATKR270115C00100000 | C 100 | 4 | $890.00 | $95.00 | 0.00 | 0.00× | −$890.00 |
+| 3A `union_nogate` | #47 | ATKR270115C00100000 | C 100 | 4 | $890.00 | $95.00 | 0.00 | 0.00× | −$890.00 |
+| 3B `basket_nogate` | #17 | ATKR270115C00100000 | C 100 | 1 | $618.50 | $95.00 | 0.00 | 0.00× | −$618.50 |
 
-ATKR's last bar is 94.96 (10-16); any all-cash price at or below $100 leaves the C100s worthless. Without an entry
-they stay open and flagged. At their 2027-01-15 expiry the existing expiry path takes them (unchanged here): its ATKR
-price lookup either raises, and the row stays open (#440), or returns no price, and the row books intrinsic 0 under
-`expiry`. Which one a dead symbol gives is not known from the record; an ATKR entry before 01-15 avoids both.
+`closed_at`: IRDM 2026-12-17T21:00:00Z, ATKR 2026-10-19T20:00:00Z (16:00 EDT). All six settle at 0×; ATKR's
+consideration is a fixed cash price, so no price is read for it.
 
 ## What does NOT change
 
@@ -164,7 +176,7 @@ instead of marked.
 
 ```
 journalctl -u dramatic-options-l2 --since "2027-01-04 08:55" -o cat | grep -E "CORPORATE ACTION|Stale marks|STALE MARK"
-# expect: three CORPORATE ACTION SETTLED lines (shadow #26, 3A #56, 3B #27), then Stale marks n=3 (the ATKR rows)
+# expect: six CORPORATE ACTION SETTLED lines (ATKR #18/#47/#17, IRDM #26/#56/#27), then Stale marks n=0
 venv/bin/python - <<'PY'
 import sqlite3
 c = sqlite3.connect("file:/home/rozavala/dramatic_options/data/dramatic_options.db?mode=ro", uri=True)

@@ -101,6 +101,21 @@ def test_shadow_mixed_deal_settles_at_cash_plus_acquirer_close_on_the_delisting_
     assert res.ca_notes and "booked late" in res.ca_notes[0] and "RKLB 2026-12-17 close 56.75" in res.ca_notes[0]
 
 
+def test_the_live_atkr_rows_settle_at_zero_against_the_95_cash_price(convexity_db):
+    """ATKR C100 (shadow #18, 3A #47, 3B #17) against $95.00 cash on 2026-10-19: worthless, no price read."""
+    reg = ca.load_register()
+    settler = ca.Settler(register=reg, now=NOW, close_on=Closes(exc=AssertionError("all cash reads no price")))
+    s = _insert_shadow(convexity_db, symbol="ATKR", contract="ATKR270115C00100000", strike=100.0,
+                       expiry="2027-01-15", entry_pc=222.5, contracts=4)
+    b = _insert_fb(convexity_db, symbol="ATKR", total_premium=618.5, strike=100.0, expiry="2027-01-15",
+                   book="basket_nogate")
+    assert _shadow(convexity_db, settler).ca_settled == 1 and _fb(convexity_db, settler).ca_settled == 1
+    for table, pid in (("shadow_positions", s), ("fixed_basket_positions", b)):
+        r = _row(convexity_db, table, pid)
+        assert (r["status"], r["mark"], r["realized_multiple"], r["closed_at"]) == (
+            "closed", 0.0, 0.0, "2026-10-19T20:00:00+00:00")
+
+
 def test_the_live_irdm_rows_settle_at_zero_out_of_the_money(convexity_db):
     """IRDM C75 (shadow #26, 3A #56) and C55 (3B #27) against $27 + 0.4 × 56.75 = $49.70: worthless, multiple 0."""
     s = _insert_shadow(convexity_db, symbol="IRDM", contract="IRDM270115C00075000", strike=75.0,
@@ -393,12 +408,15 @@ def test_a_fresh_book_logs_zero_at_info_and_writes_no_note(convexity_db, caplog)
 
 # ── the register and the wiring ──────────────────────────────────────────────────────────────────────────────────
 
-def test_the_shipped_register_holds_irdm_as_filed_and_no_unverified_entry():
+def test_the_shipped_register_holds_irdm_and_atkr_as_filed():
     reg = ca.load_register()
-    assert set(reg) == {"IRDM"}                     # ATKR's cash price is not verified from a primary filing yet
+    assert set(reg) == {"IRDM", "ATKR"}
     d = reg["IRDM"]
     assert (d.delisting_date, d.cash, d.acquirer, d.ratio) == (date(2026, 12, 17), 27.0, "RKLB", 0.4)
     assert "0000950103-26-019386" in d.source and "0001354457-26-001208" in d.source
+    a = reg["ATKR"]   # all cash, Prysmian; Closing Date 2026-10-19 (halted before that day's open)
+    assert (a.delisting_date, a.cash, a.acquirer, a.ratio) == (date(2026, 10, 19), 95.0, None, 0.0)
+    assert "0001666138-26-000041" in a.source and "0000876661-26-000843" in a.source
 
 
 @pytest.mark.parametrize("body", ["", "[]", '{"deals": [{"symbol": "X"}]}',
